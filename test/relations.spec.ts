@@ -1,128 +1,94 @@
-import 'reflect-metadata';
-import { Sequelize, Table, Column, DataType } from 'sequelize-typescript';
-import { BaseModel } from '../src/base/base.model';
-import { BaseService } from '../src/base/base.service';
-import { DEFAULT_CONFIG } from '../src/config/rest-generic.config';
-import {
-  ManyToManyConfig,
-  OneToManyConfig,
-  ResolvedRelationConfig,
-} from '../src/relations/relation-config';
-import { Product } from '../src/example/product.model';
-import { Category } from '../src/example/category.model';
+import { Note, openShop, Product, ProductTag, Tag } from './support/shop.js';
+import type { Shop } from './support/shop.js';
 
-@Table({ tableName: 'tags', timestamps: false })
-class Tag extends BaseModel {
-  static readonly MODEL = 'tag';
-  @Column({ type: DataType.INTEGER, primaryKey: true, autoIncrement: true }) id!: number;
-  @Column(DataType.STRING) name!: string;
-}
+// Relations configured with the maps of a controller, over HTTP. Version 1.0 tested the same rules
+// on RelationManager, whose work the core does now.
 
-@Table({ tableName: 'product_tags', timestamps: false })
-class ProductTag extends BaseModel {
-  static readonly MODEL = 'product_tag';
-  @Column({ type: DataType.INTEGER, primaryKey: true, autoIncrement: true }) id!: number;
-  @Column(DataType.INTEGER) product_id!: number;
-  @Column(DataType.INTEGER) tag_id!: number;
-  @Column({ type: DataType.STRING, allowNull: true }) note!: string | null;
-}
+let shop: Shop;
+beforeEach(async () => {
+  shop = await openShop();
+});
+afterEach(() => shop.close());
 
-class ProductSvc extends BaseService<Product> {}
-class CategorySvc extends BaseService<Category> {}
+const names = async (path: string, query?: Record<string, unknown>): Promise<unknown[]> =>
+  (await shop.list(path, query)).map((row) => row['name'] ?? row['text']);
 
-const o2m: ResolvedRelationConfig = {
-  _type: 'o2m',
-  relationship: 'products',
-  relatedModel: Product,
-  parentModel: Category,
-  foreignKey: 'category_id',
-  localKey: 'id',
-  mutation: { dataKey: ['products'], deleteRelated: true },
-} as OneToManyConfig & { _type: 'o2m' };
+describe('one to many', () => {
+  it('lists the rows of the parent and filters them', async () => {
+    expect(await names('/categories/1/products')).toEqual(['iPhone', 'Pixel']);
+    expect(await names('/categories/1/products', { oper: { and: ['price >= 900'] } })).toEqual(['iPhone']);
+  });
 
-const m2m: ResolvedRelationConfig = {
-  _type: 'm2m',
-  relationship: 'tags',
-  relatedModel: Tag,
-  parentModel: Product,
-  pivotModel: ProductTag,
-  parentKey: 'product_id',
-  relatedKey: 'tag_id',
-  mutation: { dataKey: ['tags'], deleteRelated: false, pivotColumns: ['note'] },
-} as ManyToManyConfig & { _type: 'm2m' };
+  it('creates rows with the key of the parent, whatever the body says', async () => {
+    await shop.request('POST', '/categories/1/products', { name: 'One', price: 1, category_id: 2 });
+    await shop.request('POST', '/categories/1/products/bulk', { products: [{ name: 'Two', price: 2 }] });
+    expect(await names('/categories/1/products')).toEqual(['iPhone', 'Pixel', 'One', 'Two']);
+  });
 
-const ids = (rows: unknown[]): unknown[] => rows.map((r) => (r as { get: (k: string) => unknown }).get('id'));
-const names = (rows: unknown[]): unknown[] => rows.map((r) => (r as { get: (k: string) => unknown }).get('name'));
-
-describe('nest-rest-generic-sequelize · RelationManager', () => {
-  let sequelize: Sequelize;
-  let categorySvc: CategorySvc;
-  let productSvc: ProductSvc;
-  let phonesId: number;
-  let iphoneId: number;
-
-  beforeAll(async () => {
-    sequelize = new Sequelize({
-      dialect: 'sqlite',
-      storage: ':memory:',
-      logging: false,
-      models: [Product, Category, Tag, ProductTag],
+  it('does not update or delete a row of another parent', async () => {
+    const update = await shop.request('PUT', '/categories/1/products/bulk', {
+      products: [
+        { id: 1, name: 'iPhone Pro' },
+        { id: 3, name: 'stolen' },
+      ],
     });
-    await sequelize.sync({ force: true });
-    categorySvc = new CategorySvc(Category, DEFAULT_CONFIG);
-    productSvc = new ProductSvc(Product, DEFAULT_CONFIG);
-
-    const phones = await Category.create({ name: 'Phones', parent_id: null } as never);
-    phonesId = phones.get('id') as number;
-    const iphone = await Product.create({ name: 'iPhone', price: 999, status: 'active', category_id: phonesId } as never);
-    iphoneId = iphone.get('id') as number;
-    await Tag.bulkCreate([{ name: 'new' }, { name: 'sale' }, { name: 'hot' }] as never);
+    expect(update.body['success']).toBe(false);
+    expect(JSON.stringify(update.body['error'])).toContain('3');
+    expect((await Product.findByPk(3))?.name).toBe('MacBook');
+    const removal = await shop.request('DELETE', '/categories/1/products/bulk', { ids: [2, 3] });
+    expect(removal.body['success']).toBe(false);
+    expect(await Product.findByPk(2)).toBeNull();
+    expect(await Product.findByPk(3)).not.toBeNull();
   });
 
-  afterAll(async () => sequelize.close());
+  it('works when the related model lives on another connection', async () => {
+    expect(await names('/categories/1/notes')).toEqual(['first']);
+    const { status } = await shop.request('POST', '/categories/1/notes', { text: 'third' });
+    expect(status).toBe(201);
+    expect(await Note.count({ where: { category_id: 1 } })).toBe(2);
+  });
+});
 
-  it('O2M: lists related rows scoped to the parent', async () => {
-    const res = (await categorySvc.listRelation(o2m, phonesId, {})) as { data: unknown[] };
-    expect(names(res.data)).toEqual(['iPhone']);
+describe('many to many', () => {
+  const TAGS = '/tagged-products/1/tags';
+  const linked = async (): Promise<unknown[]> => (await shop.list(TAGS)).map((row) => row['id']);
+
+  it('attaches, synchronises and detaches, and keeps the related rows', async () => {
+    await shop.request('POST', `${TAGS}/attach`, { tag_id: 1, note: 'keep', unknown: 'dropped' });
+    await shop.request('POST', `${TAGS}/attach/bulk`, { tags: [{ tag_id: 2 }, { tag_id: 3 }] });
+    expect(await linked()).toEqual([1, 2, 3]);
+    expect((await ProductTag.findOne({ where: { product_id: 1, tag_id: 1 } }))?.note).toBe('keep');
+    await shop.request('POST', `${TAGS}/sync`, { tags: [{ tag_id: 1 }, { tag_id: 2 }] });
+    expect(await linked()).toEqual([1, 2]);
+    // Not deleted twice: the first link keeps its data through the synchronisation.
+    expect((await ProductTag.findOne({ where: { product_id: 1, tag_id: 1 } }))?.note).toBe('keep');
+    await shop.request('DELETE', `${TAGS}/1`);
+    expect(await linked()).toEqual([2]);
+    expect(await Tag.count()).toBe(3);
   });
 
-  it('O2M: creates a related row with the FK set automatically', async () => {
-    const res = await categorySvc.createRelation(o2m, phonesId, { name: 'Pixel', price: 799 }, false);
-    expect(res.success).toBe(true);
-    const list = (await categorySvc.listRelation(o2m, phonesId, {})) as { data: unknown[] };
-    expect((names(list.data) as string[]).sort()).toEqual(['Pixel', 'iPhone']);
+  it('changes only the rows linked to the parent', async () => {
+    await ProductTag.bulkCreate([
+      { product_id: 1, tag_id: 1 },
+      { product_id: 3, tag_id: 2 },
+    ] as never[]);
+    const update = await shop.request('PUT', `${TAGS}/bulk`, {
+      tags: [
+        { id: 1, name: 'renamed' },
+        { id: 2, name: 'stolen' },
+      ],
+    });
+    expect(update.body['success']).toBe(false);
+    expect((await Tag.findByPk(1))?.name).toBe('renamed');
+    expect((await Tag.findByPk(2))?.name).toBe('sale');
+    await shop.request('DELETE', `${TAGS}/bulk`, { ids: [1, 2] });
+    expect(await ProductTag.count({ where: { product_id: 3, tag_id: 2 } })).toBe(1);
+    expect(await ProductTag.count({ where: { product_id: 1 } })).toBe(0);
   });
+});
 
-  it('O2M: bulk create + filtered list via oper', async () => {
-    await categorySvc.createRelation(o2m, phonesId, [{ name: 'Cheap', price: 10 }, { name: 'Mid', price: 300 }], true);
-    const res = (await categorySvc.listRelation(o2m, phonesId, { oper: { and: ['price|>=|300'] } })) as { data: unknown[] };
-    expect((names(res.data) as string[]).sort()).toEqual(['Mid', 'Pixel', 'iPhone']);
-  });
-
-  it('M2M: attach (single + bulk) with pivot whitelist, then list', async () => {
-    await productSvc.attachRelation(m2m, iphoneId, { tag_id: 1, note: 'keep', dropme: 'x' }, 'attach');
-    await productSvc.attachRelation(m2m, iphoneId, [{ tag_id: 2 }, { tag_id: 3 }], 'bulk_attach');
-    const res = (await productSvc.listRelation(m2m, iphoneId, {})) as { data: unknown[] };
-    expect((ids(res.data) as number[]).sort()).toEqual([1, 2, 3]);
-    const pivot = await ProductTag.findOne({ where: { product_id: iphoneId, tag_id: 1 } });
-    expect(pivot?.get('note')).toBe('keep');
-    expect(pivot?.get('dropme' as never)).toBeUndefined();
-  });
-
-  it('M2M: sync replaces the set', async () => {
-    await productSvc.attachRelation(m2m, iphoneId, [1, 2], 'sync');
-    const res = (await productSvc.listRelation(m2m, iphoneId, {})) as { data: unknown[] };
-    expect((ids(res.data) as number[]).sort()).toEqual([1, 2]);
-  });
-
-  it('M2M: detach removes the pivot but not the related row', async () => {
-    await productSvc.detachRelation(m2m, iphoneId, 1, [], false);
-    const res = (await productSvc.listRelation(m2m, iphoneId, {})) as { data: unknown[] };
-    expect(ids(res.data)).toEqual([2]);
-    expect(await Tag.findByPk(1)).not.toBeNull();
-  });
-
-  it('actionValidate returns success by default', async () => {
-    expect((await productSvc.actionValidate('create', { name: 'x' })).success).toBe(true);
-  });
+it('serves no relation the controller does not configure', async () => {
+  for (const path of ['/products/1/category', '/categories/1/children']) {
+    expect((await shop.request('GET', path)).status).toBe(400);
+  }
 });

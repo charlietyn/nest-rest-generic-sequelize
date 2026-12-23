@@ -1,74 +1,122 @@
-import type { Model, ModelStatic } from 'sequelize';
+import type { RelationEndpointOptions, RelationEndpoints } from '../core/relation-service.js';
+import { CoreConfigurationError } from '../core/errors.js';
+import type { ModelDefinition } from '../core/metadata.js';
+import type { RelationOptions } from '../core/model-options.js';
+import type { SequelizeMetadata } from '../adapter/metadata.js';
+import { columnOf } from '../adapter/metadata.js';
+import type { SequelizeModel } from '../adapter/registry.js';
+import type { SequelizeAdapter } from '../adapter/sequelize-adapter.js';
+
+/** What the routes of a relation accept. `relation` is the key it is configured under. */
+export type RelationMutationConfig = Omit<RelationEndpointOptions, 'relation'>;
+
+interface RelationConfig {
+  /** Association of the parent model, when its name is not the route's. */
+  relationship?: string;
+  relatedModel: SequelizeModel;
+  parentModel: SequelizeModel;
+  mutation?: RelationMutationConfig;
+}
+
+/** One-to-many relation, as the PHP `$oneToManyConfig`. */
+export interface OneToManyConfig extends RelationConfig {
+  /** Foreign key column of the related model. */
+  foreignKey: string;
+  /** Column of the parent it points to. Default: the primary key. */
+  localKey?: string;
+}
+
+/** Many-to-many relation, as the PHP `$manyToManyConfig`. */
+export interface ManyToManyConfig extends RelationConfig {
+  pivotModel: SequelizeModel;
+  /** Pivot column of the parent. */
+  parentKey: string;
+  /** Pivot column of the related model. */
+  relatedKey: string;
+}
+
+export type OneToManyConfigMap = Readonly<Record<string, OneToManyConfig>>;
+export type ManyToManyConfigMap = Readonly<Record<string, ManyToManyConfig>>;
+
+export interface RelationConfigs {
+  oneToMany?: OneToManyConfigMap | undefined;
+  manyToMany?: ManyToManyConfigMap | undefined;
+}
 
 /**
- * Relation configuration types — the TypeScript/Sequelize port of the PHP
- * `ManagesRelations` trait's `$oneToManyConfig` / `$manyToManyConfig` arrays.
- *
- * A controller declares the relations it manages and the generic relation
- * endpoints (list/show/create/update/delete + attach/detach/pivot for M2M)
- * resolve the matching config by name, exactly like the Laravel original.
- *
- * @author Charlietyn (TypeScript/Sequelize port)
+ * Turns the relation maps of a controller into endpoints of the core. A relation the model has no
+ * association for is declared from its keys; that opens its routes only, it does not let clients
+ * load it or filter by it.
  */
-
-/** A Sequelize model class. */
-export type ModelClass<M extends Model = Model> = ModelStatic<M>;
-
-/** Mutation behaviour shared by O2M and M2M relations. */
-export interface RelationMutationConfig {
-  /**
-   * Body key(s) under which the related payload is sent, tried in order.
-   * Mirrors Laravel's `dataKey` (e.g. `['Collections', 'collections']`).
-   * When none match, the whole body (minus `_relation`/`_scenario`) is used.
-   */
-  dataKey?: string | string[];
-  /** Whether deleting the relation also deletes the related row (default true). */
-  deleteRelated?: boolean;
-  /** Whitelist of pivot columns accepted on attach/sync/toggle (M2M only). */
-  pivotColumns?: string[];
+export function relationEndpoints(
+  adapter: SequelizeAdapter,
+  model: SequelizeModel,
+  { oneToMany = {}, manyToMany = {} }: RelationConfigs,
+): RelationEndpoints {
+  const endpoints: Record<string, RelationEndpointOptions> = {};
+  const add = (name: string, config: RelationConfig, options: RelationOptions): void => {
+    endpoints[name] = { ...config.mutation, relation: relationName(adapter.metadata, model, name, config, options) };
+  };
+  for (const [name, config] of Object.entries(oneToMany)) add(name, config, hasMany(model, config));
+  for (const [name, config] of Object.entries(manyToMany)) add(name, config, belongsToMany(adapter, model, config));
+  return endpoints;
 }
 
-/** One-to-many (HasMany) relationship configuration. */
-export interface OneToManyConfig {
-  /** Property/association name (informational; resolution is key-driven). */
-  relationship: string;
-  relatedModel: ModelClass;
-  parentModel: ModelClass;
-  /** FK column on the related model pointing at the parent. */
-  foreignKey: string;
-  /** Parent key the FK references (defaults to the parent PK). */
-  localKey?: string;
-  mutation?: RelationMutationConfig;
+function hasMany(model: SequelizeModel, config: OneToManyConfig): RelationOptions {
+  return {
+    kind: 'hasMany',
+    target: () => config.relatedModel,
+    localKey: columnOf(model, config.localKey ?? primaryKey(model)),
+    foreignKey: columnOf(config.relatedModel, config.foreignKey),
+  };
 }
 
-/** Many-to-many (BelongsToMany) relationship configuration. */
-export interface ManyToManyConfig {
-  relationship: string;
-  relatedModel: ModelClass;
-  parentModel: ModelClass;
-  /** Pivot model holding the parentKey/relatedKey columns. */
-  pivotModel: ModelClass;
-  /** Pivot column referencing the parent. */
-  parentKey: string;
-  /** Pivot column referencing the related model. */
-  relatedKey: string;
-  mutation?: RelationMutationConfig;
+function belongsToMany(adapter: SequelizeAdapter, model: SequelizeModel, config: ManyToManyConfig): RelationOptions {
+  return {
+    kind: 'belongsToMany',
+    target: () => config.relatedModel,
+    localKey: columnOf(model, primaryKey(model)),
+    foreignKey: columnOf(config.relatedModel, primaryKey(config.relatedModel)),
+    pivot: adapter.metadata.pivot(config.pivotModel, config.parentKey, config.relatedKey),
+  };
 }
 
-export type RelationType = 'o2m' | 'm2m';
+/** The association that already describes the relation, or the name it is declared under. */
+function relationName(
+  metadata: SequelizeMetadata,
+  model: SequelizeModel,
+  name: string,
+  { relationship = name }: RelationConfig,
+  options: RelationOptions,
+): string {
+  const definition = metadata.describe(model);
+  const existing = [relationship, name].find((candidate) => Object.hasOwn(definition.relations, candidate));
+  if (existing === undefined) {
+    metadata.declareRelation(model, name, options);
+    return name;
+  }
+  assertSame(definition, existing, options);
+  return existing;
+}
 
-/** A resolved config tagged with its kind so handlers can branch. */
-export type ResolvedRelationConfig =
-  | (OneToManyConfig & { _type: 'o2m' })
-  | (ManyToManyConfig & { _type: 'm2m' });
+/** Two descriptions of one relation that differ would send writes to other rows than reads. */
+function assertSame(model: ModelDefinition, name: string, options: RelationOptions): void {
+  const relation = model.relations[name];
+  const same =
+    relation?.localKey === options.localKey &&
+    relation.foreignKey === options.foreignKey &&
+    relation.pivot?.table === options.pivot?.table &&
+    relation.pivot?.parentKey === options.pivot?.parentKey &&
+    relation.pivot?.relatedKey === options.pivot?.relatedKey;
+  if (!same) {
+    throw new CoreConfigurationError(
+      `Relation '${name}' of ${model.name}: the controller's keys are not those of the model's association.`,
+    );
+  }
+}
 
-/** Map shapes a controller declares. */
-export type OneToManyConfigMap = Record<string, OneToManyConfig>;
-export type ManyToManyConfigMap = Record<string, ManyToManyConfig>;
-
-/** Type guard: true when the resolved config is many-to-many. */
-export function isManyToMany(
-  config: ResolvedRelationConfig,
-): config is ManyToManyConfig & { _type: 'm2m' } {
-  return config._type === 'm2m';
+function primaryKey(model: SequelizeModel): string {
+  const [attribute] = model.primaryKeyAttributes;
+  if (attribute === undefined) throw new CoreConfigurationError(`Model ${model.name} has no primary key.`);
+  return attribute;
 }

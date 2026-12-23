@@ -19,7 +19,7 @@ export class Product extends BaseModel {
 
   /**
    * Role-based field write restriction. `status` is only writable by admins;
-   * any non-admin write to `status` is silently stripped before persistence.
+   * ProductService enforces it by dropping the field from the writes of anyone else.
    */
   static readonly FIELDS_BY_ROLE = { admin: ['status'] };
 

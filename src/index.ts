@@ -1,92 +1,35 @@
-/**
- * @charlietyn/nest-rest-sequelize — public API barrel.
- * TypeScript/Sequelize port of the Laravel package `rest-generic-class`.
- *
- * @author Charlietyn
- */
+/** Public API of @charlietyn/nest-rest-sequelize. */
+
+// The shared core. The names declared below replace the core's own of the same name.
+export * from './core/index.js';
+
+// Sequelize adapter
+export * from './adapter/index.js';
 
 // Base classes
-export { BaseModel, getStatic, getDeclaredRelations } from './base/base.model';
-export { BaseService } from './base/base.service';
-export { RestController } from './base/rest.controller';
+export { BaseModel, getDeclaredRelations, getStatic } from './base/base.model.js';
+export { BaseService } from './base/base.service.js';
+export type { ExportFile } from './base/base.service.js';
+export { RestController } from './base/rest.controller.js';
 
-// Module + config
-export { GenericRestModule, GenericRestModuleOptions, RGC_CACHE_STORE } from './module/generic-rest.module';
-export {
-  RestGenericConfig,
-  RestGenericConfigInput,
-  FilteringConfig,
-  CacheConfig,
-  REST_GENERIC_CONFIG,
-  DEFAULT_CONFIG,
-  DEFAULT_ALLOWED_OPERATORS,
-  mergeConfig,
-} from './config/rest-generic.config';
+// Module and configuration
+export { GenericRestModule } from './module/generic-rest.module.js';
+export type { GenericRestModuleAsyncOptions, GenericRestModuleOptions } from './module/generic-rest.module.js';
+export { DEFAULT_CONFIG, mergeConfig, REST_GENERIC_CONFIG } from './config/rest-generic.config.js';
+export type { RestGenericConfig, RestGenericConfigInput } from './config/rest-generic.config.js';
+export { createRestRuntime } from './runtime/rest-runtime.js';
+export type { RestRuntime, RestRuntimeOptions, RgcCacheStore } from './runtime/rest-runtime.js';
+export { RgcCacheService } from './runtime/rgc-cache.service.js';
 
-// Interfaces
-export * from './interfaces/filter-params.interface';
-export * from './interfaces/service-result.interface';
-
-// Query engine
-export { SequelizeQueryTranslator } from './query/sequelize.translator';
-export {
-  parseConditionString,
-  decodeValue,
-  toBetweenArray,
-  maybeJson,
-  ParsedCondition,
-} from './query/condition.parser';
-export { parseRelationWithFields, normalizeRelations, ParsedRelation } from './query/relations.parser';
-
-// Cache
-export {
-  RgcCacheService,
-  RgcCacheStore,
-  InMemoryCacheStore,
-  CacheManagerStore,
-  CacheManagerLike,
-  CacheContext,
-} from './cache/cache.service';
-
-// Relations (ManagesRelations port)
-export {
-  OneToManyConfig,
+// Relations of a controller
+export type {
   ManyToManyConfig,
-  OneToManyConfigMap,
   ManyToManyConfigMap,
+  OneToManyConfig,
+  OneToManyConfigMap,
   RelationMutationConfig,
-  ResolvedRelationConfig,
-  RelationType,
-  ModelClass,
-  isManyToMany,
-} from './relations/relation-config';
-export { RelationManager } from './relations/relation-manager';
-export {
-  injectParams,
-  isBulkScenario,
-  resolveRelationConfig,
-  extractMutationData,
-  Scenario,
-  RelationName,
-  SCENARIO_PARAM,
-  RELATION_PARAM,
-} from './relations/scenario';
+} from './relations/relation-config.js';
+export { injectParams, SCENARIO_PARAM } from './relations/inject-params.js';
 
-// Hierarchy
-export { HierarchyEngine } from './hierarchy/hierarchy.engine';
-
-// Export (Excel / PDF)
-export { ExportService, ExportFile, ExportOptions } from './export/export.service';
-
-// Security (role-based access + field restriction)
-export { Roles, RolesGuard, ROLES_KEY } from './security/roles.guard';
-export {
-  getDeniedFieldsForUser,
-  extractUserRoles,
-  isSuperuser,
-  stripDeniedFields,
-  RoleAwareUser,
-} from './security/field-access';
-
-// Errors
-export { DatabaseErrorParser, ParsedDbError } from './errors/database-error-parser';
+// Role guard
+export { Roles, ROLES_KEY, RolesGuard } from './security/roles.guard.js';

@@ -1,121 +1,115 @@
-import 'reflect-metadata';
 import { Sequelize } from 'sequelize-typescript';
-import { Product } from '../src/example/product.model';
-import { Category } from '../src/example/category.model';
-import { BaseService } from '../src/base/base.service';
-import { DEFAULT_CONFIG } from '../src/config/rest-generic.config';
-import { DataResult, PaginatedResult } from '../src/interfaces/service-result.interface';
+import { BaseService, DEFAULT_CONFIG } from '../src/index.js';
+import type { ReadParams, Row } from '../src/index.js';
+import { Category } from '../src/example/category.model.js';
+import { Product } from '../src/example/product.model.js';
+
+// The service without Nest. The scenarios are those of version 1.0; what changed with the contract:
+// answers hold plain rows instead of Sequelize instances, and `update` takes the id first.
 
 class ProductSvc extends BaseService<Product> {}
 class CategorySvc extends BaseService<Category> {}
 
-describe('nest-rest-generic-sequelize · BaseService', () => {
+describe('BaseService without the module', () => {
   let sequelize: Sequelize;
   let products: ProductSvc;
   let categories: CategorySvc;
 
-  beforeAll(async () => {
-    sequelize = new Sequelize({
-      dialect: 'sqlite',
-      storage: ':memory:',
-      logging: false,
-      models: [Product, Category],
-    });
+  beforeEach(async () => {
+    sequelize = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false, models: [Product, Category] });
     await sequelize.sync({ force: true });
-
-    products = new ProductSvc(Product, DEFAULT_CONFIG);
-    categories = new CategorySvc(Category, DEFAULT_CONFIG);
-
-    const electronics = await Category.create({ name: 'Electronics', parent_id: null } as never);
-    const phones = await Category.create({ name: 'Phones', parent_id: electronics.get('id') } as never);
-    await Category.create({ name: 'Laptops', parent_id: electronics.get('id') } as never);
-
-    const phoneId = phones.get('id');
+    // A configuration object of its own: services built with the same one share the metadata.
+    const config = { ...DEFAULT_CONFIG };
+    products = new ProductSvc(Product, config);
+    categories = new CategorySvc(Category, config);
+    await Category.bulkCreate([
+      { name: 'Electronics', parent_id: null },
+      { name: 'Phones', parent_id: 1 },
+      { name: 'Laptops', parent_id: 1 },
+    ] as never[]);
     await Product.bulkCreate([
-      { name: 'iPhone', price: 999, status: 'active', category_id: phoneId },
-      { name: 'Pixel', price: 799, status: 'active', category_id: phoneId },
-      { name: 'Cheap Phone', price: 49, status: 'inactive', category_id: phoneId },
-    ] as never);
+      { name: 'iPhone', price: 999, status: 'active', category_id: 2 },
+      { name: 'Pixel', price: 799, status: 'active', category_id: 2 },
+      { name: 'Cheap Phone', price: 49, status: 'inactive', category_id: 2 },
+    ] as never[]);
   });
 
-  afterAll(async () => sequelize.close());
+  afterEach(() => sequelize.close());
 
-  const toPlain = (rows: unknown[]): Record<string, unknown>[] =>
-    rows.map((r) =>
-      typeof (r as { toJSON?: () => unknown }).toJSON === 'function'
-        ? (r as { toJSON: () => Record<string, unknown> }).toJSON()
-        : (r as Record<string, unknown>),
-    );
+  const names = async (params: ReadParams): Promise<unknown[]> =>
+    ((await products.list(params))['data'] as Row[]).map((row) => row['name']);
 
-  it('filters with oper (and / >=)', async () => {
-    const res = (await products.list_all({ oper: { and: ['price|>=|500'] } })) as DataResult<Product[]>;
-    const names = toPlain(res.data).map((p) => p.name).sort();
-    expect(names).toEqual(['Pixel', 'iPhone']);
+  it('filters, also by a relation', async () => {
+    expect((await names({ oper: { and: ['price|>=|500'] } })).sort()).toEqual(['Pixel', 'iPhone']);
+    expect(await names({ oper: { or: ['name|=|iPhone', 'name|=|Pixel'] } })).toHaveLength(2);
+    expect(await names({ oper: { and: ['status|in|active'] } })).toHaveLength(2);
+    expect(await names({ oper: { category: { and: ['name|=|Phones'] } }, relations: ['category'] })).toHaveLength(3);
+    expect(await names({ oper: { category: { and: ['name|=|Laptops'] } } })).toEqual([]);
   });
 
-  it('filters with or', async () => {
-    const res = (await products.list_all({ oper: { or: ['name|=|iPhone', 'name|=|Pixel'] } })) as DataResult<Product[]>;
-    expect(res.data).toHaveLength(2);
+  it('orders and paginates', async () => {
+    expect(await names({ orderby: [{ price: 'desc' }] })).toEqual(['iPhone', 'Pixel', 'Cheap Phone']);
+    expect(await products.list({ pagination: { page: 1, pageSize: 2 } })).toMatchObject({
+      data: [{ id: 1 }, { id: 2 }],
+      total: 3,
+      last_page: 2,
+    });
   });
 
-  it('supports in operator', async () => {
-    const res = (await products.list_all({ oper: { and: ['status|in|active'] } })) as DataResult<Product[]>;
-    expect(res.data).toHaveLength(2);
+  it('creates one record or the list under the model key', async () => {
+    expect(await products.create({ name: 'Watch', price: 399 })).toMatchObject({
+      success: true,
+      model: { id: 4, price: '399.00' },
+    });
+    // The list was answered under `models` in 1.0; the contract numbers it.
+    expect(await products.create({ product: [{ name: 'A', price: 1 }, { name: 'B', price: 2 }] })).toMatchObject({
+      success: true,
+      0: { model: { id: 5, name: 'A' } },
+      1: { model: { id: 6, name: 'B' } },
+    });
   });
 
-  it('filters by relation (whereHas style)', async () => {
-    const res = (await products.list_all({
-      oper: { category: { and: ['name|=|Phones'] } },
-      relations: ['category'],
-    })) as DataResult<Product[]>;
-    expect(res.data).toHaveLength(3);
+  it('updates and destroys by id', async () => {
+    expect((await products.update(1, { price: 20 })).model).toMatchObject({ id: 1, price: '20.00', name: 'iPhone' });
+    expect(await products.destroy(1)).toMatchObject({ success: true });
+    await expect(products.show(1)).rejects.toMatchObject({ status: 404 });
+    expect(await products.destroyMany([2, 3])).toMatchObject({ success: true });
+    expect(await Product.count()).toBe(0);
   });
 
-  it('orders results', async () => {
-    const res = (await products.list_all({ orderby: [{ price: 'desc' }] })) as DataResult<Product[]>;
-    expect(toPlain(res.data).map((p) => p.name)).toEqual(['iPhone', 'Pixel', 'Cheap Phone']);
+  // Version 1.0 saved the records it found; the contract saves all or none.
+  it('undoes a bulk update that names a missing record', async () => {
+    const items = [
+      { id: 1, name: 'iPhone Pro' },
+      { id: 999_999, name: 'ghost' },
+    ];
+    await expect(products.updateMany(items)).rejects.toMatchObject({ status: 404 });
+    expect((await Product.findByPk(1))?.name).toBe('iPhone');
   });
 
-  it('paginates', async () => {
-    const res = (await products.list_all({ pagination: { page: 1, pageSize: 2 } })) as PaginatedResult<Product>;
-    expect(res.data).toHaveLength(2);
-    expect(res.total).toBe(3);
-    expect(res.last_page).toBe(2);
-  });
-
-  it('creates (single)', async () => {
-    const res = await products.create({ name: 'Watch', price: 399, status: 'active' });
-    expect(res.success).toBe(true);
-  });
-
-  it('creates in bulk via {product: [...]}', async () => {
-    const res = await products.create({ product: [{ name: 'A', price: 1 }, { name: 'B', price: 2 }] });
-    expect(res.success).toBe(true);
-    expect(res.models).toHaveLength(2);
-  });
-
-  it('updates by id', async () => {
-    const created = await products.create({ name: 'ToEdit', price: 10 });
-    const id = (created.model as Product).get('id');
-    const res = await products.update({ price: 20 }, id);
-    expect(Number((res.model as Product).get('price'))).toBe(20);
-  });
-
-  it('destroys by id', async () => {
-    const created = await products.create({ name: 'ToDelete', price: 10 });
-    const id = (created.model as Product).get('id');
-    const res = await products.destroy(id);
-    expect(res.success).toBe(true);
-  });
-
-  it('builds hierarchy with descendants', async () => {
-    const res = (await categories.list_all({
+  it('builds a tree with its descendants', async () => {
+    const { data } = await categories.list({
       hierarchy: { filter_mode: 'with_descendants', children_key: 'children' },
       oper: { and: ['name|=|Electronics'] },
-    })) as DataResult<Record<string, unknown>[]>;
-    expect(res.data).toHaveLength(1);
-    const root = res.data[0];
-    expect(root.name).toBe('Electronics');
-    expect((root.children as unknown[]).length).toBe(2);
+    });
+    expect(data).toMatchObject([{ name: 'Electronics', children: [{ name: 'Phones' }, { name: 'Laptops' }] }]);
+  });
+
+  /* eslint-disable @typescript-eslint/no-deprecated */
+  it('keeps the old method names as aliases', async () => {
+    expect(await products.list_all()).toEqual(await products.list());
+    expect(await products.listAll()).toEqual(await products.list());
+    expect(await products.get_one()).toEqual(await products.getOne());
+    expect(await products.update_multiple([{ id: 1, name: 'x' }])).toMatchObject({ success: true });
+    expect(await products.updateMultiple([{ id: 1, name: 'y' }])).toMatchObject({ success: true });
+    expect(await products.destroybyid([1])).toMatchObject({ success: true });
+    expect(await products.destroyById([2])).toMatchObject({ success: true });
+  });
+
+  /* eslint-enable @typescript-eslint/no-deprecated */
+
+  it('exposes the Sequelize model', () => {
+    expect(products.sequelizeModel).toBe(Product);
+    expect(products.model.name).toBe('Product');
   });
 });

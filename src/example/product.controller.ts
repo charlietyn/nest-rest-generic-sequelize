@@ -3,10 +3,7 @@ import { RestController } from '../base/rest.controller';
 import { Product } from './product.model';
 import { ProductService } from './product.service';
 
-/**
- * Concrete controller. The full CRUD surface (index, show, store, update,
- * updateMultiple, destroy, deleteById, getOne, exportData) is inherited.
- */
+/** Every endpoint of the resource is inherited. */
 @Controller('products')
 export class ProductController extends RestController<Product> {
   constructor(service: ProductService) {

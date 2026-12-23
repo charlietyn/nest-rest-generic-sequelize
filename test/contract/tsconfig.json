@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "../..",
+    "outDir": "../../.artifacts/contract",
+    "declaration": false,
+    "types": ["node", "jest"]
+  },
+  "include": ["../../src/index.ts", "*.ts"],
+  "exclude": ["*.spec.ts"]
+}

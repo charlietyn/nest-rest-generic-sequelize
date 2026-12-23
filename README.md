@@ -12,20 +12,13 @@ Build a fully-featured CRUD endpoint (dynamic filtering, eager relations, orderi
 
 ## ✨ Features
 
-| Capability | Supported |
-|---|---|
-| Dynamic filtering (`oper` AND/OR, nested, relation filters) | ✅ |
-| Operators `= != < > <= >= like ilike in between null date regexp …` | ✅ |
-| Ordering (`orderby`, dot-notation relations) | ✅ |
-| Column projection (`select`) + per-relation field selection (`rel:f1,f2`) | ✅ |
-| Eager relations whitelist (`RELATIONS`) + nested (`a.b.c`) | ✅ |
-| Offset pagination + cursor / infinite scroll (`infinity`) | ✅ |
-| Hierarchical data (adjacency list, 5 filter modes) | ✅ |
-| Transactions on every write | ✅ |
-| Bulk create / `update_multiple` / `deleteById` | ✅ |
-| Versioned cache (vary headers, per-method TTL, relation versions) | ✅ |
-| Friendly DB error parsing (PostgreSQL + MySQL + Sequelize typed errors) | ✅ |
-| DTO validation in consumer-defined handlers | Configure DTOs/pipes; not automatic |
+- Filters (`oper`) with nested AND/OR, relations at any depth and JSON columns; ordering, projection, aggregates.
+- Relations a model declares, and only those: loaded in batches, so they never multiply rows or change totals.
+- Offset and cursor pagination, trees with ancestors and descendants, soft delete and restore.
+- Bulk writes in one transaction, relation routes with attach, detach, sync, toggle and pivot updates.
+- Several connections, with relations between them.
+- Versioned cache invalidated after the commit, field rules by role, hidden columns, Excel and PDF exports.
+- The answers and errors of the Laravel package, checked against recorded ones on four databases.
 
 ---
 
@@ -44,7 +37,7 @@ npm install @nestjs/common@12 @nestjs/core@12 @nestjs/sequelize@12 sequelize@6 s
 
 ### Required dependency security configuration
 
-Until Sequelize and ExcelJS adopt patched UUID releases, merge these overrides
+ExcelJS must be **4.4 or later**. Until Sequelize and ExcelJS adopt patched UUID releases, merge these overrides
 into the **application's root** `package.json`, then run `npm install` and commit
 its lockfile:
 
@@ -52,17 +45,18 @@ its lockfile:
 {
   "overrides": {
     "sequelize": { "uuid": "11.1.1" },
-    "exceljs": { "uuid": "11.1.1" }
+    "exceljs": { "uuid": "11.1.1", "unzipper": "0.12.5" }
   }
 }
 ```
 
 The ExcelJS override is needed only when that optional peer is installed.
-These overrides address [GHSA-w5hq-g745-h8pq](https://github.com/advisories/GHSA-w5hq-g745-h8pq).
+These overrides address [GHSA-w5hq-g745-h8pq](https://github.com/advisories/GHSA-w5hq-g745-h8pq) (uuid) and
+[GHSA-2756-j7rr-9464](https://github.com/advisories/GHSA-2756-j7rr-9464) (unzipper, which ExcelJS uses to read files).
 UUID 11.1.1 supports CommonJS; the compatibility suite verifies Sequelize UUID
 defaults/transactions and ExcelJS extended conditional formatting. npm does
 **not** inherit overrides from installed libraries. Installing this package alone
-therefore does not eliminate the upstream UUID audit warning. Adding UUID as a
+therefore does not eliminate those audit warnings. Adding UUID as a
 direct dependency is not a substitute for replacing the nested copies.
 
 Verify your application's complete dependency tree with `npm audit`; its database
@@ -92,13 +86,26 @@ database when imported. Internal `dist/*` subpaths are deliberately not exported
 Nest 12's own packages are ESM and rely on modern Node's `require(esm)` when called
 from CommonJS. [Nest migration guide](https://docs.nestjs.com/migration-guide).
 
-Tests cover in-memory SQLite. PostgreSQL/MySQL error codes are mapped, but live
-PostgreSQL/MySQL integration is not part of this suite. SQL operators such as
-`regexp` remain dialect-dependent. Many-to-many compound writes require the pivot
-and related model to share a connection; parent models may use another connection.
-No distributed transaction is provided. `_nested`, `template` and the distinction
-between “only trashed” and “with trashed” are not fully implemented; both non-null
-`soft_delete` booleans currently disable Sequelize's paranoid filter.
+### Databases
+
+PostgreSQL is the reference. The suite also runs on MySQL 8, SQL Server 2022 and SQLite. They answer alike except for:
+
+| | MySQL | SQL Server | SQLite |
+|---|---|---|---|
+| `NULL` when sorting ascending | first | first | first |
+| Decimals of an average | 4 | 6 | as computed |
+| `error.code` of a database error | MySQL's | SQL Server's | SQLite's |
+| `regexp` | yes | 400 | 400 |
+| `ilikeu` (ignores accents) | yes | yes | 400 |
+| `like` | collation of the column | collation of the column | ignores ASCII case |
+| Decimals | exact | exact | stored as floating point |
+
+- Dates are written and read in UTC: an instance with another `timezone` is refused. As in Laravel, the offset of
+  a date in a request is dropped, not converted. Writes keep milliseconds.
+- `bigint` values beyond 2^53 are answered as text, decimals always are.
+- `mysql2` 3.27 and later refuse `caching_sha2_password` logins without TLS. Use TLS; `allowPublicKeyRetrieval`
+  in `dialectOptions` is only for a server on the same machine.
+- PostgreSQL text cannot hold a NUL character: Sequelize stores the two characters `\0` in its place.
 
 ## 🚀 Quick start (3-file pattern)
 
@@ -170,7 +177,7 @@ import { ProductController } from './product.controller';
 @Module({
   imports: [
     SequelizeModule.forRoot({ /* ...dialect, models... */ }),
-    GenericRestModule.forRoot({ config: { cache: { enabled: true } } }),
+    GenericRestModule.forRoot({ config: { cache: { enabled: true } } }), // once, in the root module
     SequelizeModule.forFeature([Product, Category]),
   ],
   providers: [ProductService],
@@ -179,26 +186,106 @@ import { ProductController } from './product.controller';
 export class AppModule {}
 ```
 
-Configure `SequelizeModule.forRoot` with your real database options and register
-both models shown here. The `Category` model is available in the repository's
-`src/example/category.model.ts`. The application owns bootstrap and authentication.
-Generic controller bodies are records, so a global `ValidationPipe` alone cannot
-infer a concrete DTO. Override write handlers with typed DTOs/pipes as needed;
-`class-validator` and `class-transformer` belong to that consuming application.
+And in the bootstrap:
 
-You now have:
+```typescript
+import { RestExceptionFilter, useLaravelBodies } from '@charlietyn/nest-rest-sequelize';
+
+const app = await NestFactory.create(AppModule);
+useLaravelBodies(app); // unreadable JSON bodies answer 406, after the guards
+app.useGlobalFilters(new RestExceptionFilter()); // errors in the contract's shape, without driver detail
+await app.listen(3000);
+```
+
+The application owns authentication: set `request.user` in a guard. You now have:
 
 ```
-GET    /products                 → list (filter/sort/paginate/relations/hierarchy)
-GET    /products/get/one         → first matching record
-GET    /products/:id             → single record (relations/select)
-POST   /products                 → create (single, or bulk via {product:[...]})
-PUT    /products/:id             → update
-PUT    /products/update/multiple → bulk update
-DELETE /products/:id             → delete
-DELETE /products/delete/by-id    → delete many ({ids:[...]})
-GET    /products/export/data     → export payload (data + columns)
+GET    /products                  list: filter, sort, paginate, relations, tree, aggregates
+GET    /products/one              first match
+GET    /products/:id              one record
+GET    /products/export-excel     GET /products/export-pdf
+POST   /products                  create one, or many with {"product": [...]}
+POST   /products/validate         validate without writing
+POST   /products/bulk-update      update many
+PUT    /products/:id              PATCH works too
+DELETE /products/:id              DELETE /products/delete-by-id with {"ids": [...]}
+POST   /products/:id/restore      POST /products/restore          (soft-deletable models)
+DELETE /products/:id/force-delete DELETE /products/force-delete   (soft-deletable models)
 ```
+
+### 5. Relation routes
+
+None is served until the controller configures it:
+
+```typescript
+@Controller('products')
+export class ProductController extends RestController<Product> {
+  protected override readonly oneToManyConfig = {
+    reviews: { relatedModel: Review, parentModel: Product, foreignKey: 'product_id' },
+  };
+  protected override readonly manyToManyConfig = {
+    tags: {
+      relatedModel: Tag, parentModel: Product, pivotModel: ProductTag,
+      parentKey: 'product_id', relatedKey: 'tag_id',
+      mutation: { dataKey: ['tags'], deleteRelated: false },
+    },
+  };
+  constructor(service: ProductService) { super(service); }
+}
+```
+
+```
+GET    /products/:parent_id/reviews            GET /products/:parent_id/reviews/:id
+POST   /products/:parent_id/reviews            POST .../bulk
+PUT    /products/:parent_id/reviews/:id        PUT .../bulk
+DELETE /products/:parent_id/reviews/:id        DELETE .../bulk
+GET    /products/:parent_id/reviews/export/excel        and /pdf
+POST   /products/:parent_id/tags/attach        POST .../attach/bulk, .../sync, .../toggle
+PUT    /products/:parent_id/tags/:id/pivot     PUT .../pivot/bulk
+DELETE /products/:parent_id/tags/detach/:id    DELETE .../detach/bulk
+```
+
+Records of another parent are never read, changed or deleted, one by one or in bulk. An update cannot move a
+record to another parent unless the relation sets `reparent: true`.
+
+---
+
+## 🧩 Models
+
+| Static | `@RestModel` option | Meaning |
+|---|---|---|
+| `MODEL` | `model` | key of the model in bulk bodies |
+| `RELATIONS` | `relations` | relations a client may load, filter and sort by; dotted paths open deeper ones |
+| `HIDDEN` | `hidden` | columns never returned; 400 in filters, sorting and aggregates |
+| `AGGREGATES` | `aggregates` | column → functions a client may ask for |
+| `HIERARCHY_FIELD_ID` | `hierarchy` | column that points to the parent record |
+| `CACHE_INVALIDATES` | `cacheInvalidates` | models whose cached reads a write makes stale |
+| `FIELD_KEY_UPDATE` | `fieldKeyUpdate` | column that identifies the record on update |
+| `FIELDS_BY_ROLE` | `fieldsByRole` | role → columns only it may write |
+
+Names in the API are the **column** names (`field`), not the attributes: an `underscored` model with `createdAt`
+answers `created_at`. Conventions may use either.
+
+- **Default scopes are ignored**, as every condition must be visible in the request. The columns a default scope
+  excludes are treated as hidden, so a password left out there does not appear.
+- **`paranoid` models** are soft-deletable. Trashed rows are left out of lists, relations, filters and totals.
+- **Hooks, setters and validators run** on every write. Links of a many-to-many relation run the bulk hooks
+  (`beforeBulkCreate`, `beforeBulkUpdate`, `beforeBulkDestroy`) of the pivot model.
+- `@RestPivot({ as: 'product_tags', columns: ['position'] })` on a `@BelongsToMany` chooses the key and the
+  columns under which a link is answered. By default, `pivot` and every column but the timestamps.
+
+### Several connections
+
+Give each Sequelize instance a `name` and keep the models apart. A model always runs on its own instance, and so
+does its transaction. Between two connections declare the relation with `@CrossConnectionRelation`:
+
+```typescript
+@CrossConnectionRelation({ kind: 'hasMany', target: () => AuditNote, localKey: 'id', foreignKey: 'product_id' })
+declare notes: AuditNote[];
+```
+
+It can be loaded and filtered by. Sorting and aggregates across connections answer 400. **There is no distributed
+transaction**: an operation on two connections can leave the first committed if the second fails to commit.
 
 ---
 
@@ -206,7 +293,7 @@ GET    /products/export/data     → export payload (data + columns)
 
 ### `oper` — dynamic filtering
 
-Conditions are strings `"field|operator|value"` grouped by `and` / `or` blocks. Blocks nest, and any non-logical key is a **relation filter** (the equivalent of Eloquent `whereHas`, implemented as an `include` with `required: true`).
+Conditions are strings `"field|operator|value"` grouped by `and` / `or` blocks. Blocks nest, and any other key is a **relation filter** (Eloquent `whereHas`), which becomes an `EXISTS`.
 
 ```jsonc
 // price >= 50 AND status = active
@@ -219,17 +306,18 @@ Conditions are strings `"field|operator|value"` grouped by `and` / `or` blocks. 
 ?oper={"and":["status|=|active",{"or":["price|<|100","featured|=|true"]}]}
 
 // relation filter (whereHas): products whose category name is "Phones"
-?oper={"category":{"and":["name|=|Phones"]}}&relations=["category"]
+?oper={"category":{"and":["name|=|Phones"]}}
 
 // nested relation path
 ?oper={"user.roles":{"and":["name|=|admin"]}}
+
+// inside a JSON column
+?oper={"and":["metadata->size->width|=|10"]}
 ```
 
 **Operators:** `=`, `!=`, `<`, `>`, `<=`, `>=`, `like`, `not like`, `ilike`, `not ilike`,
-`in`, `not in`, `between`, `not between`, `null`, `not null`, `date`, `not date`, `regexp`, `not regexp`.
+`ilikeu`, `in`, `not in`, `between`, `not between`, `null`, `not null`, `date`, `not date`, `regexp`, `not regexp`.
 Comma-separated values become arrays (`status|in|active,pending`).
-
-Sequelize's `Op` symbols map directly onto the grammar, so arbitrary AND/OR nesting is expressed natively.
 
 ### `relations` — eager loading + field selection
 
@@ -237,7 +325,8 @@ Sequelize's `Op` symbols map directly onto the grammar, so arbitrary AND/OR nest
 ?relations=["category"]                      // load association
 ?relations=["category:id,name"]              // select association attributes
 ?relations=["user.roles:id,name"]            // nested + fields
-?relations=all                               // every whitelisted relation
+?relations=all                               // every declared relation
+?relations=["reviews"]&_nested=true          // relation filters of `oper` also apply to the loaded rows
 ```
 
 ### `orderby`
@@ -256,7 +345,7 @@ Sequelize's `Op` symbols map directly onto the grammar, so arbitrary AND/OR nest
 ### `pagination`
 
 ```jsonc
-?pagination={"page":1,"pageSize":20}                         // offset (findAndCountAll, distinct)
+?pagination={"page":1,"pageSize":20}                         // offset
 ?pagination={"infinity":true,"pageSize":20,"cursor":"123"}  // keyset / infinite scroll
 ```
 
@@ -270,6 +359,18 @@ Declare `static HIERARCHY_FIELD_ID = 'parent_id'` on the model.
 ```
 
 Filter modes: `match_only`, `with_ancestors`, `with_descendants`, `full_branch`, `root_filter`.
+
+### Aggregates
+
+```jsonc
+?aggregate=[{"function":"sum","column":"price","as":"total"}]
+?with_aggregates=[{"relation":"reviews","function":"avg","column":"rating","as":"stars"}]
+```
+
+Only what the model lists in `AGGREGATES` can be asked for.
+
+`soft_delete` is accepted and has no effect, and `template` cannot choose a PDF template, as decided for all the
+NestJS libraries. Replace `exporter` in the module options to use your own templates.
 
 ---
 
@@ -286,13 +387,14 @@ GenericRestModule.forRoot({
 
 - `?cache=false` disables caching for one request.
 - `?cache_ttl=300` overrides TTL for one request.
-- Every successful write bumps the model's cache version (and any `CACHE_INVALIDATES`).
+- Every write makes the cached reads of its model stale after the commit, whichever service or relation made it.
+- After a write made outside the library call `rgcCacheService.invalidate(Product)`.
 
 ### Redis (store-agnostic, like Laravel's `Cache::store()`)
 
 The store is fully async, so out-of-process backends like **Redis** invalidate
 correctly (the per-model version is read back from the store on every request).
-Plug a Redis-backed `cache-manager` store via the bundled `CacheManagerStore`
+Plug a Redis-backed `cache-manager` store via the bundled `CacheManagerCacheStore`
 adapter, which also bridges the TTL unit (this library speaks **seconds**,
 cache-manager speaks **milliseconds**). Build the store first, then pass the
 adapter to `forRoot`:
@@ -303,11 +405,11 @@ adapter to `forRoot`:
 // Newer cache-manager/Keyv versions have a different setup API.
 import { caching } from 'cache-manager';
 import { redisStore } from 'cache-manager-ioredis-yet';
-import { CacheManagerStore } from '@charlietyn/nest-rest-sequelize';
+import { CacheManagerCacheStore } from '@charlietyn/nest-rest-sequelize';
 
 export async function createRedisRgcStore() {
   const cache = await caching(await redisStore({ host: 'localhost', port: 6379 }));
-  return new CacheManagerStore(cache); // seconds → ms handled here
+  return new CacheManagerCacheStore(cache); // seconds → ms handled here
 }
 ```
 
@@ -325,7 +427,7 @@ const cacheStore = await createRedisRgcStore();
 export class AppModule {}
 ```
 
-Any object implementing `RgcCacheStore` (`get/set/del`, sync **or** async) is
+Any object implementing `RgcCacheStore` (`get` and `set`, sync **or** async) is
 accepted, so you can also wrap a raw `ioredis` client directly:
 
 ```typescript
@@ -334,7 +436,6 @@ const redis = new Redis();
 const cacheStore = {
   get: async (k) => { const v = await redis.get(k); return v ? JSON.parse(v) : undefined; },
   set: async (k, val, ttl) => { ttl ? await redis.set(k, JSON.stringify(val), 'EX', ttl) : await redis.set(k, JSON.stringify(val)); },
-  del: async (k) => { await redis.del(k); },
 };
 ```
 
@@ -344,22 +445,26 @@ const cacheStore = {
 
 ```typescript
 {
-  filtering: {
-    maxDepth: 5,
-    maxConditions: 100,
-    strictRelations: true,
-    allowedOperators: [...],
-  },
+  filtering: { maxDepth: 5, maxConditions: 100, strictRelations: true, rejectInvalidJson: true },
+  aggregations: { maxMetrics: 10 },
+  hierarchy: { maxNodes: 10_000 },
   cache: {
     enabled: false,
+    prefix: 'rgc:v2',
     ttl: 60,
     ttlByMethod: { list_all: 60, get_one: 30 },
     cacheableMethods: ['list_all', 'get_one'],
     varyHeaders: ['Accept-Language', 'X-Tenant-Id'],
-    prefix: 'rgc:v1',
   },
+  relations: { batchSize: 500 },        // keys per query when loading a relation
+  crossConnection: { maxKeys: 5_000 },  // a filter across connections that needs more answers 400
+  errors: { envelope: 'host', debug: false },
 }
 ```
+
+Besides `config`, the module takes `connections`, `cacheStore`, `validator`, `exporter`, `fieldWriteMode`,
+`userModel`, `requestContext` and `instrumentation`. `GenericRestModule.forRootAsync({ imports, inject, useFactory })`
+builds them from other providers. `src/core/README.md` in the repository documents each one.
 
 ---
 
@@ -372,23 +477,17 @@ install them only if you use the export endpoints:
 npm install exceljs pdfkit
 ```
 
-Inherited endpoints return a downloadable `StreamableFile`:
-
 ```
-GET /products/export/excel?select=["id","name","price"]&oper={"and":["price|>=|50"]}
-GET /products/export/pdf?orderby=[{"price":"desc"}]
-GET /products/export/data        # raw { data, columns } JSON (no extra deps)
+GET /products/export-excel?select=["id","name","price"]&oper={"and":["price|>=|50"]}
+GET /products/export-pdf?orderby=[{"price":"desc"}]
 ```
-
-Programmatic use:
 
 ```typescript
 const { buffer, filename, mimeType } = await productService.exportExcel({ select: ['id', 'name'] });
-const pdf = await productService.exportPdf({ oper: { and: ['price|>=|100'] } }, { title: 'Premium products' });
 ```
 
-Columns come from `?columns=` → `?select=` → the model's attributes (in that
-order), and support dotted relation paths (e.g. `category.name`).
+Columns come from `?columns=`, then `?select=`, then the model. Override `exportData(params)` in the service to add,
+rename or format them. Formulas are written as text.
 
 ## 🔐 Role-based access & field restriction
 
@@ -408,39 +507,30 @@ export class ProductController extends RestController<Product> {
 }
 ```
 
-**Field-level write restriction** — declare which roles may write which fields on
-the model. Fields the current user can't write are **silently stripped** from
-`POST`/`PUT` bodies (single or bulk) before persistence:
+**Field-level write restriction** — declare on the model which roles may write a field, and turn the rule on with
+`fieldWriteMode`, for the application (module options) or for a service:
 
 ```typescript
-@Table({ tableName: 'products' })
-export class Product extends BaseModel {
-  static readonly FIELDS_BY_ROLE = {
-    admin: ['status', 'is_featured'],
-    editor: ['status'],
-  };
-  // ...
-}
+static override readonly FIELDS_BY_ROLE = { admin: ['status', 'is_featured'], editor: ['status'] };
+
+super(model, config, cache, { fieldWriteMode: 'silent' }); // 'strict' refuses the request instead
 ```
 
-Roles are read from `request.user` as `roles: string[]`, `roles: [{name}]`,
-`role: 'x'` or `role: {name}`. Helpers `getDeniedFieldsForUser`,
-`extractUserRoles` and `stripDeniedFields` are exported for custom flows.
+Without `fieldWriteMode` the declaration has no effect. Roles are read from `request.user` as `roles: string[]`,
+`roles: [{name}]` or `role`.
 
 ## 🧱 Architecture
 
 ```
-HTTP ──▶ RestController ──▶ BaseService ──▶ SequelizeQueryTranslator ──▶ Model ──▶ DB
-                │                │
-                │                ├── RgcCacheService   (versioned cache)
-                │                ├── HierarchyEngine   (tree building)
-                │                └── transactions      (sequelize.transaction)
-                └── DatabaseErrorParser (friendly errors)
+HTTP ─▶ RestController ─▶ ResourceService / RelationService      src/core: the contract, shared with TypeORM and MikroORM
+                                   │  plans
+                                   ▼
+        SequelizeAdapter ─▶ metadata · reads · writes · pivots · transactions      src/adapter
 ```
 
-`oper` is translated to a Sequelize `where` using `Op` symbols; relation sub-filters become
-`include` entries with `required: true`; the `relations` param becomes `include` entries with
-attribute selection; `orderby` dot-notation resolves to `[{ model, as }, col, dir]` order refs.
+The core decides what to read or write; the adapter turns each plan into one statement. Names come from the
+metadata and are quoted, values are bound. Relations load one query per level and batch, never one per row.
+`src/core` is authored in `nest-rest-generic-typeorm` and copied: `npm run core:check` fails if it was edited here.
 
 ---
 
@@ -451,8 +541,9 @@ npm ci
 npm run validate  # lint, types, tests, build, package/consumer checks and audit
 ```
 
-`npm test` runs SQLite integration, Nest DI/HTTP tests and release safety tests.
-Release tests replace process execution; they never publish or push. The actual
+`npm test` runs on SQLite. `TEST_DIALECT=postgres|mysql|mssql` with `HOMOL_DB_PASSWORD` runs the contract, query
+count, security and transaction tests on the disposable servers named in `test/contract/database.ts`.
+The actual
 tarball is installed in an independent temporary project by `npm run test:package`,
 which checks CommonJS/ESM imports, TypeScript declarations, module DI, missing
 optional dependencies, installed Excel/PDF exports and consumer dependency auditing.
@@ -473,32 +564,66 @@ Import everything from the package root. `src/index.ts` is the public contract.
 | Area | Exports |
 |---|---|
 | Base classes | `BaseModel`, `BaseService`, `RestController`, `getStatic`, `getDeclaredRelations` |
-| Module/config | `GenericRestModule`, `GenericRestModuleOptions`, `RestGenericConfig`, `RestGenericConfigInput`, `FilteringConfig`, `CacheConfig`, `REST_GENERIC_CONFIG`, `RGC_CACHE_STORE`, `DEFAULT_CONFIG`, `DEFAULT_ALLOWED_OPERATORS`, `mergeConfig` |
-| Queries | `SequelizeQueryTranslator`, `parseConditionString`, `decodeValue`, `toBetweenArray`, `maybeJson`, `ParsedCondition`, `parseRelationWithFields`, `normalizeRelations`, `ParsedRelation` |
-| Query types | `FilterParams`, `OrderByEntry`, `LogicalOperator`, `OperNode`, `OperCondition`, `PaginationParams`, `HierarchyConfig`, `HierarchyFilterMode` |
-| Result types | `DataResult`, `PaginatedResult`, `CursorPaginatedResult`, `ValidationErrors`, `WriteResult` |
-| Cache | `RgcCacheService`, `RgcCacheStore`, `InMemoryCacheStore`, `CacheManagerStore`, `CacheManagerLike`, `CacheContext` |
-| Relations | `RelationManager`, `OneToManyConfig`, `ManyToManyConfig`, `OneToManyConfigMap`, `ManyToManyConfigMap`, `RelationMutationConfig`, `ResolvedRelationConfig`, `RelationType`, `ModelClass`, `isManyToMany` |
-| Request helpers | `injectParams`, `isBulkScenario`, `resolveRelationConfig`, `extractMutationData`, `Scenario`, `RelationName`, `SCENARIO_PARAM`, `RELATION_PARAM` |
-| Hierarchy/files | `HierarchyEngine`, `ExportService`, `ExportFile`, `ExportOptions` |
-| Security/errors | `Roles`, `RolesGuard`, `ROLES_KEY`, `getDeniedFieldsForUser`, `extractUserRoles`, `isSuperuser`, `stripDeniedFields`, `RoleAwareUser`, `DatabaseErrorParser`, `ParsedDbError` |
+| Module and configuration | `GenericRestModule`, `RestGenericConfig`, `REST_GENERIC_CONFIG`, `DEFAULT_CONFIG`, `mergeConfig`, `createRestRuntime`, `RgcCacheService` |
+| Declarations | `RestModel`, `RestPivot`, `CrossConnectionRelation`, `RestEndpoint`, `UserRelationRoutes` |
+| HTTP | `RestExceptionFilter`, `useLaravelBodies`, `injectParams`, `Roles`, `RolesGuard` |
+| Relations | `OneToManyConfigMap`, `ManyToManyConfigMap`, `RelationMutationConfig` |
+| Extension points | `RequestValidator`, `DatabaseRules`, `ExportRenderer`, `CacheStore`, `CacheManagerCacheStore`, `MemoryCacheStore` |
+| Adapter | `SequelizeAdapter`, `SequelizeRegistry` and its ports |
+
+The whole core is exported as well.
 
 Types/interfaces are compile-time exports, not JavaScript runtime objects.
 The only additional subpath is `@charlietyn/nest-rest-sequelize/package.json`.
 
 ## Errors and validation
 
-Invalid filters and unconfigured relations produce Nest `BadRequestException`;
-missing rows produce `NotFoundException`. Controller methods map database errors
-through `DatabaseErrorParser` (for example, unique constraints become HTTP 409).
-Services called directly can still throw raw Sequelize errors; callers can apply
-`DatabaseErrorParser.handle(error)`. Driver details may be included: redact them
-with an application exception filter before exposing sensitive information.
+With `RestExceptionFilter`, invalid filters and undeclared relations answer 400, missing rows 404, validation 406,
+duplicates 409 and other data the database refuses 422. The table, the constraint, the values and the statement stay
+in the log.
 
-`actionValidate` returns success by default; override it for business validation.
-Excel/PDF calls fail with an installation hint when the optional dependency is
-absent. `FIELDS_BY_ROLE` protects top-level CRUD writes, not read visibility or
-every custom relation payload; enforce application authorization separately.
+Validation is a `RequestValidator` given to the module. Its scenario comes from the handler, never from the request.
+Sequelize's own validators answer 406 too, except for its `notNull` rule, which is left to the database. A generic body
+is a record, so a global `ValidationPipe` cannot infer a DTO: override the handler to use one.
+
+## Migrating from 1.0
+
+The HTTP contract now follows the Laravel package exactly, and the engine is shared by the three NestJS libraries.
+`BaseModel`, `BaseService`, `RestController`, `GenericRestModule`, `mergeConfig` and `injectParams` keep their names.
+
+1. **Bootstrap**: add `useLaravelBodies(app)` and `app.useGlobalFilters(new RestExceptionFilter())`. Controllers no
+   longer translate errors themselves.
+2. **exceljs**: update to `^4.4.0`.
+3. **Routes**:
+
+   | 1.0 | Now |
+   |---|---|
+   | `GET get/one` | `GET one` |
+   | `PUT update/multiple` | `POST bulk-update` |
+   | `DELETE delete/by-id` | `DELETE delete-by-id` |
+   | `GET export/excel`, `export/pdf` | `GET export-excel`, `export-pdf` |
+   | `GET export/data` | removed: use the list |
+
+4. **Services** answer plain rows, not Sequelize instances: `result.model.price`, not `result.model.get('price')`.
+   The arguments changed: `show(id, params)` and `update(id, values)`. A bulk update that names a missing record
+   answers 404 and saves nothing. A bulk create answers `{ success, 0: {...}, 1: {...} }`. The controller calls `list`, `getOne`,
+   `updateMany` and `destroyMany`; `list_all`, `get_one`, `update_multiple` and `destroybyid` remain as aliases, but
+   overriding them no longer changes the routes.
+5. **Names** in requests and answers are column names. An `underscored` model answers `created_at`.
+6. **`FIELDS_BY_ROLE`** needs `fieldWriteMode`. **Without it, fields that 1.0 protected can be written.**
+7. **Hidden columns**: list them in `HIDDEN`. Default scopes no longer filter rows.
+8. **Aggregates** need `AGGREGATES`.
+9. **Cache**: `CacheManagerStore` is `CacheManagerCacheStore`, `InMemoryCacheStore` is `MemoryCacheStore`, and
+   `cacheStore` is a module option instead of the `RGC_CACHE_STORE` token. `bumpVersion(name)` is `invalidate(Model)`.
+   The `cacheable*` fields of a service are the `cache` option of its constructor.
+10. **Validation**: `actionValidate` and `@Scenario()` give way to the `validator` option. `_scenario` in a request only
+    selects how relations are attached.
+11. **Removed**, now internal or in the core: `SequelizeQueryTranslator`, `parseConditionString`, `decodeValue`,
+    `toBetweenArray`, `maybeJson`, `parseRelationWithFields`, `normalizeRelations`, `RelationManager`,
+    `resolveRelationConfig`, `extractMutationData`, `isBulkScenario`, `RelationName`, `RELATION_PARAM`,
+    `HierarchyEngine`, `ExportService`, `DatabaseErrorParser`, `getDeniedFieldsForUser`, `extractUserRoles`,
+    `isSuperuser`, `stripDeniedFields`, `filtering.allowedOperators`, and the types `FilterParams` (`ReadParams`),
+    `DataResult`, `PaginatedResult`, `CursorPaginatedResult` and `WriteResult`.
 
 ## Build and release
 

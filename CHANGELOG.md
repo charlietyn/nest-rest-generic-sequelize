@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+Breaking. The migration steps are in the README.
+
+- Answer as the Laravel package does: routes, statuses, bodies and errors, checked with its recorded answers on
+  PostgreSQL, MySQL, SQL Server and SQLite.
+- Use the core shared with the TypeORM and MikroORM libraries. Sequelize is an adapter of it (`src/adapter`).
+- Load relations in batches instead of joins: they no longer multiply rows, break limits or change totals.
+- Stop applying default scopes to reads. Columns they exclude are hidden.
+- Implement `_nested`. Ignore `soft_delete` and `template`, as the contract decides.
+- Answer decimals and long integers as text without losing digits, and dates alike on every engine.
+- Refuse a value its column cannot hold (422) on engines that convert it in silence: `1abc` no longer reads, or
+  deletes, record 1 on MySQL and SQLite.
+- Add relations between connections, aggregates, restore, force delete, composite keys, hidden columns and cursor
+  pagination over any order.
+- Invalidate the cache after the commit, and not after a rollback.
+- `FIELDS_BY_ROLE` acts only where `fieldWriteMode` is set.
+- Export `RestExceptionFilter` and `useLaravelBodies`.
+- Require `exceljs` ^4.4.0. The previous peer, ^3.4.0, made generated projects fail to install.
+
 ## 1.0.1 - 2026-10-22
 
 - Mitigate UUID and sprintf-js advisories with scoped, compatibility-tested

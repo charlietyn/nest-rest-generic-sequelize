@@ -23,17 +23,15 @@ GitHub CI does not publish. Protect `main` and review dependency lockfile change
 
 - Configure authentication and tenant authorization in the consuming application.
   `RolesGuard` reads `request.user`; it does not authenticate users.
-- `FIELDS_BY_ROLE` restricts top-level CRUD writes, not reads. Use DTOs/serializers
-  and explicit authorization for sensitive outputs and custom relation payloads.
-- The base controller accepts generic records. DTO validation is **not** automatic;
-  consumers must provide concrete DTOs/pipes or override handlers. The default
-  `actionValidate` hook returns success until a consumer implements business rules.
-- Relation mutation rows are scoped to the parent. A many-to-many pivot must share
-  the related model's connection for compound writes; this is not a distributed
-  transaction implementation.
-- Review database error details before exposing responses outside a trusted API;
-  the existing parser can include driver details. Use an exception filter to redact
-  them when needed.
+- `FIELDS_BY_ROLE` acts only where `fieldWriteMode` is set, and restricts writes, not reads. List columns that must
+  never be read in `HIDDEN`.
+- Bodies are generic records. Validation runs only with a `RequestValidator` or in overridden handlers; refuse the
+  scenarios it has no rules for.
+- Relation routes never leave the parent of the URL. Two connections are two transactions: there is no distributed one.
+- Install `RestExceptionFilter`. It keeps tables, constraints, values and SQL in the log; without it Nest answers its
+  own 500.
+- Names from a request are resolved against the metadata and quoted; values are bound. `test/contract/security.spec.ts`
+  checks it.
 
 ## Dependencies
 
@@ -43,12 +41,13 @@ reject every reported vulnerability, including moderate and low severity.
 Transport errors and malformed audit responses also fail validation. JSON reports
 are retained under `.artifacts/audit/` and uploaded by CI even when checks fail.
 
-The repository pins `uuid@11.1.1` under Sequelize/ExcelJS and `js-yaml@4.3.2`
-under `@istanbuljs/load-nyc-config`. Compatibility tests cover UUID v1/v4 defaults,
+The repository pins `uuid@11.1.1` under Sequelize/ExcelJS, `unzipper@0.12.5` under ExcelJS and
+`js-yaml@4.3.2` under `@istanbuljs/load-nyc-config`. It also pins patched `tar`, `glob` and
+`minimatch` for development tools. Compatibility tests cover UUID v1/v4 defaults,
 transaction commit/rollback, v3/v5/v6 buffer bounds, Excel extended conditional
 formatting, and YAML configuration inheritance. Coverage runs exercise Jest.
 
-Consumers must configure the UUID overrides in their own root manifest, as shown
+Consumers must configure the UUID and unzipper overrides in their own root manifest, as shown
 in README. Published library overrides are not inherited. A separate unmitigated
 consumer probe reports only the known moderate
 [UUID advisory](https://github.com/advisories/GHSA-w5hq-g745-h8pq) and its transitive

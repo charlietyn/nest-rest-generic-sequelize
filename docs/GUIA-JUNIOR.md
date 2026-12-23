@@ -25,10 +25,10 @@ Sin la librería          Con la librería
 ~400 líneas/entidad  →   ~30 líneas/entidad (modelo + servicio + controlador)
 ```
 
-Es un **port** del paquete Laravel `rest-generic-class`. Por eso verás métodos en
-`snake_case` (`list_all`, `get_one`, `update_multiple`): se mantienen a propósito
-para que el contrato HTTP sea idéntico. Cada uno tiene también su alias camelCase
-(`listAll`, `getOne`, `updateMultiple`) — usa el que prefieras.
+Es un **port** del paquete Laravel `rest-generic-class`, con el mismo contrato HTTP. El servicio
+expone `list`, `getOne`, `show`, `create`, `update`, `updateMany`, `destroy`, `destroyMany`…
+Los nombres antiguos (`list_all`, `get_one`, `update_multiple`) siguen como alias, pero el
+controlador ya no los llama: si quieres cambiar un endpoint, sobrescribe los nuevos.
 
 ---
 
@@ -40,27 +40,24 @@ Interioriza este diagrama y el 80 % de la librería te resultará obvio:
   GET /products?oper={...}&relations=["category"]
         │
         ▼
-  ┌──────────────────┐  process_request(): fusiona req.query + req.body
-  │  RestController  │  en un único objeto FilterParams.
-  └────────┬─────────┘  Aquí también se recortan campos por rol (escritura).
-           │
+  ┌──────────────────┐
+  │  RestController  │  fusiona query + body y crea el contexto de la petición
+  └────────┬─────────┘
            ▼
-  ┌──────────────────┐  ¿Está cacheado? → devuelve.
-  │   BaseService    │  Escrituras → dentro de sequelize.transaction.
-  └────────┬─────────┘  Al terminar una escritura → bumpCache().
-           │
+  ┌──────────────────┐  valida nombres contra el modelo, aplica reglas y caché,
+  │   BaseService    │  y decide QUÉ leer o escribir (el núcleo, `src/core`)
+  └────────┬─────────┘
+           │  planes
            ▼
-  ┌──────────────────────────┐  Traduce FilterParams → FindOptions de Sequelize
-  │ SequelizeQueryTranslator │  (where con símbolos Op, include, order, limit).
-  └────────┬─────────────────┘
-           │
+  ┌──────────────────┐  convierte cada plan en UNA sentencia: nombres entre
+  │ SequelizeAdapter │  comillas, valores enlazados, transacción por conexión
+  └────────┬─────────┘
            ▼
-        Modelo → Base de datos
+      Base de datos
 ```
 
-Y si algo revienta, `DatabaseErrorParser` convierte el error de la BD en una
-excepción de NestJS legible (409 en vez de "duplicate key value violates unique
-constraint").
+Y si algo revienta, `RestExceptionFilter` convierte el error de la BD en una respuesta del
+contrato (409 por un duplicado, 422 por un dato inválido) sin enseñar la tabla ni el SQL.
 
 **La idea clave:** tú nunca escribes la query. Escribes el *modelo* y declaras
 qué está permitido; el cliente compone la consulta desde la URL.
@@ -91,7 +88,7 @@ export class Product extends BaseModel {
 ```
 
 > **Error nº 1 de junior:** olvidar `RELATIONS`. Si no está, `?relations=["category"]`
-> devuelve `400 Relation 'category' is not allowed`. **No es un bug, es la
+> devuelve un `400`. **No es un bug, es la
 > defensa**: sin lista blanca, cualquiera podría pedir `?relations=["user"]` y
 > sacar datos de otra tabla.
 
@@ -140,46 +137,52 @@ Los decoradores de ruta (`@Get()`, `@Post()`, …) están declarados en
 export class AppModule {}
 ```
 
+Y en el arranque de la aplicación:
+
+```typescript
+useLaravelBodies(app);                           // cuerpos JSON ilegibles → 406
+app.useGlobalFilters(new RestExceptionFilter()); // errores con la forma del contrato
+```
+
 ### Lo que acabas de conseguir
 
 | Método | Ruta | Qué hace |
 |---|---|---|
 | GET | `/products` | listar (filtros, orden, paginación, relaciones, árbol) |
-| GET | `/products/get/one` | primer registro que cumpla el filtro |
+| GET | `/products/one` | primer registro que cumpla el filtro |
 | GET | `/products/:id` | un registro |
 | POST | `/products` | crear (uno, o varios con `{product:[...]}`) |
 | PUT | `/products/:id` | actualizar |
-| PUT | `/products/update/multiple` | actualizar en lote |
+| POST | `/products/bulk-update` | actualizar en lote |
 | DELETE | `/products/:id` | borrar |
-| DELETE | `/products/delete/by-id` | borrar varios (`{ids:[1,2,3]}`) |
+| DELETE | `/products/delete-by-id` | borrar varios (`{ids:[1,2,3]}`) |
 | POST | `/products/validate` | validar sin persistir |
-| GET | `/products/export/data` | `{ data, columns }` en JSON |
-| GET | `/products/export/excel` | descarga `.xlsx` |
-| GET | `/products/export/pdf` | descarga `.pdf` |
+| GET | `/products/export-excel` | descarga `.xlsx` |
+| GET | `/products/export-pdf` | descarga `.pdf` |
 
 ---
 
 ## 4. Las constantes del modelo
 
-Toda la magia se configura con `static` en el modelo. La librería las lee con
-`getStatic()`, así que **nunca sobrescribes métodos** para cambiar comportamiento:
+Toda la magia se configura con `static` en el modelo (o con el decorador `@RestModel`), sin
+sobrescribir métodos:
 
 | Constante | Para qué sirve | Si no la pones |
 |---|---|---|
-| `MODEL` | Clave de caché y clave del payload bulk (`{product:[...]}`) | Se usa el nombre de la clase; el bulk por clave deja de detectarse |
+| `MODEL` | Clave del payload bulk (`{product:[...]}`) | Se usa el nombre de la clase |
 | `RELATIONS` | Lista blanca de relaciones cargables/filtrables | Ninguna relación se puede pedir (con `strictRelations: true`, el valor por defecto) |
 | `HIERARCHY_FIELD_ID` | Columna padre para árboles (p. ej. `'parent_id'`) | `?hierarchy=true` no hace nada |
 | `CACHE_INVALIDATES` | Otros modelos cuya caché se invalida al escribir en éste | Sólo se invalida este modelo |
 | `FIELD_KEY_UPDATE` | Columna usada por `PUT /:id` en vez de la PK (p. ej. `'uuid'`) | Se usa la clave primaria |
-| `FIELDS_BY_ROLE` | Qué roles pueden **escribir** qué campos | Todos los campos son escribibles |
+| `FIELDS_BY_ROLE` | Qué roles pueden **escribir** qué campos (necesita `fieldWriteMode`) | Todos los campos son escribibles |
+| `HIDDEN` | Columnas que nunca se devuelven ni sirven para filtrar u ordenar | Todas las columnas son visibles |
+| `AGGREGATES` | Qué agregados puede pedir un cliente (`{ price: ['sum', 'avg'] }`) | Ninguno |
 
 ```typescript
 export class Product extends BaseModel {
   static readonly MODEL = 'product';
   static readonly RELATIONS = ['category', 'tags'] as const;
-  static readonly HIERARCHY_FIELD_ID = null;
   static readonly CACHE_INVALIDATES = [Category];       // al tocar Product, caduca Category
-  static readonly FIELD_KEY_UPDATE = null;
   static readonly FIELDS_BY_ROLE = {
     admin:  ['status', 'is_featured'],
     editor: ['status'],
@@ -214,6 +217,8 @@ Se agrupan en bloques `and` / `or`, y los bloques **anidan** sin límite prácti
 `ilike` `not ilike` `in` `not in` `between` `not between` `null` `not null`
 `date` `not date` `regexp` `not regexp`.
 
+Los nombres son los de las **columnas** (`created_at`), no los de los atributos (`createdAt`).
+
 Los valores separados por coma se convierten en array automáticamente:
 `status|in|active,pending`.
 
@@ -230,8 +235,8 @@ es el nombre de una relación.
 ?oper={"user.roles":{"and":["name|=|admin"]}}
 ```
 
-Por dentro esto genera un `include` con `required: true` (equivalente a un
-`INNER JOIN`), así que **filtra** el resultado, no sólo lo carga.
+Por dentro esto genera un `EXISTS`: **filtra** el resultado sin repetir filas. Para cargar la
+relación tienes que pedirla además en `relations`.
 
 ### `relations` — carga y selección
 
@@ -257,10 +262,8 @@ Por dentro esto genera un `include` con `required: true` (equivalente a un
 El tamaño de página por defecto es **15**.
 
 La paginación clásica devuelve `{ current_page, data, per_page, total,
-last_page, from, to }`. La `infinity` devuelve `{ data, next_cursor, has_more }`
-— pásale el `next_cursor` de la respuesta anterior y **ignora el `orderby`**
-(el cursor ordena por clave primaria; es así por diseño, es lo que lo hace
-estable).
+last_page, from, to }`. La `infinity` devuelve los datos y `next_cursor`: pásalo tal cual en la
+petición siguiente, con el mismo orden.
 
 ### `hierarchy` — árboles
 
@@ -309,7 +312,7 @@ export class ProductController extends RestController<Product> {
       pivotModel: ProductTag,
       parentKey: 'product_id',    // columna del pivote → padre
       relatedKey: 'tag_id',       // columna del pivote → relacionado
-      mutation: { dataKey: ['tags'], deleteRelated: false, pivotColumns: ['note'] },
+      mutation: { dataKey: ['tags'], deleteRelated: false },
     },
   };
 }
@@ -328,10 +331,13 @@ DELETE /products/1/tags/5                  borrar
 DELETE /products/1/tags/bulk               borrar varios
 
 # sólo M2M:
-POST   /products/1/tags/attach             enlazar (+ `?_scenario=sync|toggle`)
+POST   /products/1/tags/attach             enlazar uno (+ `?_scenario=sync|toggle`)
+POST   /products/1/tags/attach/bulk        enlazar varios
+POST   /products/1/tags/sync               dejar exactamente estos
+POST   /products/1/tags/toggle             enlazar los que faltan y quitar los que están
 DELETE /products/1/tags/detach/5           desenlazar
 DELETE /products/1/tags/detach/bulk        desenlazar varios
-PUT    /products/1/tags/pivot/5            editar columnas del pivote
+PUT    /products/1/tags/5/pivot            editar columnas del pivote
 PUT    /products/1/tags/pivot/bulk         editar el pivote en lote
 ```
 
@@ -340,8 +346,8 @@ Tres cosas que conviene saber:
 - **`deleteRelated`** decide si borrar la relación borra también la fila
   relacionada. En M2M casi siempre lo quieres a `false` (quitar la etiqueta de un
   producto no debería borrar la etiqueta del sistema).
-- **`pivotColumns`** es una lista blanca: cualquier otra columna que mandes al
-  pivote se descarta silenciosamente.
+- **Las columnas del pivote** son una lista blanca: las del modelo pivote, o las que elijas con
+  `@RestPivot({ columns: [...] })`. Cualquier otra se descarta.
 - **Todas las operaciones están acotadas al padre de la URL.** `/products/1/tags/bulk`
   no puede tocar filas de `/products/2`; los ids que no pertenezcan a la relación
   vuelven en `error.not_found_ids` y la operación reporta `success: false`.
@@ -370,7 +376,7 @@ una sola escritura**, sin importar cuántas entradas hubiera.
 ```
    GET  → clave(...v7) → MISS → consulta BD → guarda
    GET  → clave(...v7) → HIT   ← servido de caché
-   POST → bumpVersion  → v8
+   POST → commit       → v8
    GET  → clave(...v8) → MISS → consulta BD   ← la entrada v7 ya no se busca
 ```
 
@@ -385,26 +391,27 @@ Por petición puedes ajustar:
 ```
 
 Para Redis (o cualquier backend fuera del proceso), envuelve un store de
-`cache-manager` con `CacheManagerStore` — el adaptador traduce las unidades
+`cache-manager` con `CacheManagerCacheStore` — el adaptador traduce las unidades
 (esta librería habla en **segundos**, cache-manager en **milisegundos**):
 
 ```typescript
 const cache = await caching(await redisStore({ host: 'localhost', port: 6379 }));
 GenericRestModule.forRoot({
   config: { cache: { enabled: true } },
-  cacheStore: new CacheManagerStore(cache),
+  cacheStore: new CacheManagerCacheStore(cache),
 });
 ```
 
 ---
 
-## 8. Seguridad: las tres barreras
+## 8. Seguridad: las cuatro barreras
 
 | Barrera | Qué protege | Dónde se configura |
 |---|---|---|
 | `RELATIONS` + `strictRelations` | Que nadie cargue/filtre una relación no prevista | `static RELATIONS` en el modelo |
 | `RolesGuard` + `@Roles()` | Quién puede llamar al endpoint | Decoradores en el controlador |
-| `FIELDS_BY_ROLE` | Qué campos puede **escribir** cada rol | `static FIELDS_BY_ROLE` en el modelo |
+| `FIELDS_BY_ROLE` | Qué campos puede **escribir** cada rol | `static FIELDS_BY_ROLE` en el modelo **y** `fieldWriteMode` |
+| `HIDDEN` | Qué columnas no salen nunca | `static HIDDEN` en el modelo |
 
 ```typescript
 @Controller('products')
@@ -413,12 +420,12 @@ export class ProductController extends RestController<Product> { /* ... */ }
 ```
 
 Los roles se leen de `request.user` y se aceptan varias formas: `roles: string[]`,
-`roles: [{name}]`, `role: 'x'` o `role: {name}`. Un usuario con `is_superuser`
+`roles: [{name}]` o `role: 'x'`. Un usuario con `is_superuser`
 salta todas las comprobaciones.
 
-> **Ojo con `FIELDS_BY_ROLE`:** restringe **escritura**, no lectura. Los campos
-> prohibidos se eliminan del body de `POST`/`PUT` **en silencio** (no da error).
-> Si necesitas ocultar campos en la lectura, usa `select` o un serializador.
+> **Ojo con `FIELDS_BY_ROLE`:** no hace nada si no activas `fieldWriteMode` en el módulo o en el
+> servicio: `'silent'` quita el campo sin avisar y `'strict'` rechaza la petición. Restringe la
+> **escritura**; para la lectura usa `HIDDEN`.
 
 ---
 
@@ -432,13 +439,12 @@ npm install exceljs pdfkit   # sólo si vas a exportar
 ```
 
 ```
-GET /products/export/excel?select=["id","name","price"]&oper={"and":["price|>=|50"]}
-GET /products/export/pdf?orderby=[{"price":"desc"}]
-GET /products/export/data     # JSON, sin dependencias extra
+GET /products/export-excel?select=["id","name","price"]&oper={"and":["price|>=|50"]}
+GET /products/export-pdf?orderby=[{"price":"desc"}]
 ```
 
-Las columnas salen de `?columns=` → `?select=` → los atributos del modelo, en ese
-orden, y admiten rutas con punto (`category.name`).
+Las columnas salen de `?columns=`, de `?select=` o del modelo, en ese orden. Para añadir o
+renombrar, sobrescribe `exportData(params)` en el servicio.
 
 ---
 
@@ -446,13 +452,13 @@ orden, y admiten rutas con punto (`category.name`).
 
 | Síntoma | Causa real | Solución |
 |---|---|---|
-| `400 Relation 'x' is not allowed` | La relación no está en `RELATIONS` | Añádela al `static RELATIONS` del modelo |
+| `400` al pedir una relación | La relación no está en `RELATIONS` | Añádela al `static RELATIONS` del modelo |
 | `?relations=["cat"]` no devuelve nada anidado | La asociación de Sequelize no está declarada | Añade `@BelongsTo` / `@HasMany` en el modelo |
 | El bulk `{product:[...]}` se crea como un solo registro | La clave no coincide con `MODEL` en minúsculas | `static MODEL = 'product'` → la clave del body es `product` |
 | `?hierarchy=true` se ignora | Falta `HIERARCHY_FIELD_ID` | Declara la columna padre en el modelo |
-| Sigo viendo datos viejos después de escribir | La caché estaba activa y la escritura no pasó por el servicio | Escribe siempre a través de `BaseService`; las escrituras hacen `bumpCache()` |
-| `?orderby` no se aplica con scroll infinito | `infinity` ordena por PK a propósito | Usa paginación clásica si necesitas orden propio |
-| `500` con un stacktrace de Postgres | Llamaste al servicio fuera de una acción del controlador | Envuelve en `try/catch` → `DatabaseErrorParser.handle(e)` |
+| Sigo viendo datos viejos después de escribir | La caché estaba activa y la escritura no pasó por el servicio | Escribe a través del servicio, o llama a `rgcCacheService.invalidate(Modelo)` después |
+| `500` por un duplicado o una clave foránea | Falta el filtro de errores | `app.useGlobalFilters(new RestExceptionFilter())` |
+| `The connection ... UTC` al arrancar | La instancia de Sequelize tiene otro `timezone` | Quítalo: las fechas se guardan en UTC |
 | Un campo que envío no se guarda | `FIELDS_BY_ROLE` lo está recortando para tu rol | Revisa el mapa de roles del modelo |
 
 ---
@@ -463,19 +469,19 @@ orden, y admiten rutas con punto (`category.name`).
 npm run build        # tsc → dist/  (esto es lo que se publica)
 npm test             # jest sobre SQLite en memoria (no hay mocks)
 npm run test:cov     # con cobertura
-npm run lint         # eslint --fix
-npx jest test/base-service.spec.ts             # un solo fichero
-npx jest -t "applies relation filter"          # un solo test por nombre
+npm run lint         # eslint
+npm run core:check   # src/core es una copia: aquí no se edita
+npm run test:unit -- test/base-service.spec.ts # un solo fichero
+npm run test:unit -- -t "filters by"           # tests por nombre
 ```
 
 Cinco reglas del repositorio:
 
 1. **Todo lo público se re-exporta desde `src/index.ts`.** La API publicada es
    literalmente lo que exporta ese fichero.
-2. **Mantén la paridad con Laravel.** Método nuevo en el servicio → nombre en
-   `snake_case` **más** alias camelCase.
-3. **El comportamiento nuevo se activa con una `static` en `BaseModel`**, leída
-   con `getStatic()` — no obligues a sobrescribir métodos.
+2. **Mantén la paridad con Laravel.** `test/contract` compara con sus respuestas grabadas.
+3. **El contrato vive en `src/core`**, que se edita en `nest-rest-generic-typeorm`. Aquí sólo está
+   lo que depende de Sequelize.
 4. **Las dependencias opcionales siguen siendo opcionales.** Import diferido +
    `peerDependenciesMeta.optional`.
 5. **`dist/` no se toca a mano.** Es salida de build.
@@ -490,12 +496,11 @@ función, añade su test en `test/`.
 
 | Término | Significado aquí |
 |---|---|
-| **`FilterParams`** | El objeto único con todos los parámetros de consulta, tras fusionar query + body |
+| **`ReadParams`** | El objeto único con todos los parámetros de consulta, tras fusionar query + body |
 | **`oper`** | El árbol de filtros AND/OR de la URL |
-| **Filtro de relación** | Clave dentro de `oper` que no es `and`/`or`; se traduce a `include` con `required: true` |
+| **Filtro de relación** | Clave dentro de `oper` que no es `and`/`or`; se traduce a un `EXISTS` |
 | **Lista blanca (`RELATIONS`)** | Frontera de seguridad: relaciones que un cliente puede pedir |
-| **`Op`** | Los símbolos de operador de Sequelize (`Op.and`, `Op.eq`, …); `oper` se traduce directamente a ellos |
-| **Bump de versión** | Incrementar el contador de caché de un modelo para invalidar sus entradas |
+| **Versión de caché** | Cambiar el contador de caché de un modelo para invalidar sus entradas |
 | **Pivote** | La tabla intermedia de una relación muchos-a-muchos |
-| **Escenario (`_scenario`)** | Parámetro que cambia el modo de una operación (`bulk`, `sync`, `toggle`) |
+| **Escenario (`_scenario`)** | Parámetro que elige cómo se enlaza (`attach`, `bulk_attach`, `sync`, `toggle`) |
 | **O2M / M2M** | Uno-a-muchos / muchos-a-muchos |

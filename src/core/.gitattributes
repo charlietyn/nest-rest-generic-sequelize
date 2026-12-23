@@ -1,0 +1,2 @@
+# Hashes are over bytes: never convert line endings.
+* text eol=lf

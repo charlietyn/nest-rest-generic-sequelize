@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { Readable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -62,6 +63,19 @@ test('ExcelJS round-trips cells and UUID-backed extended conditional formatting'
   assert.equal(result.getCell('A2').value, 2);
   assert.equal(result.conditionalFormattings[0].rules[0].iconSet, '3Stars');
   assert.match(result.conditionalFormattings[0].rules[0].x14Id, /^\{[A-F0-9-]{36}\}$/i);
+});
+
+test('ExcelJS reads a workbook as a stream with the patched unzipper', async () => {
+  const ExcelJS = require('exceljs');
+  const { version } = JSON.parse(readFileSync(createRequire(require.resolve('exceljs')).resolve('unzipper/package.json'), 'utf8'));
+  // GHSA-2756-j7rr-9464 affects 0.12.4 and earlier.
+  assert.ok(require('semver').gte(version, '0.12.5'));
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('Rows').addRows([['name', 'total'], ['Alice', 42]]);
+  const rows = [];
+  const reader = new ExcelJS.stream.xlsx.WorkbookReader(Readable.from([Buffer.from(await workbook.xlsx.writeBuffer())]), {});
+  for await (const sheet of reader) for await (const row of sheet) rows.push(row.values.slice(1));
+  assert.deepEqual(rows, [['name', 'total'], ['Alice', 42]]);
 });
 
 test('Istanbul loads YAML configuration and inherited settings with js-yaml 4', async t => {

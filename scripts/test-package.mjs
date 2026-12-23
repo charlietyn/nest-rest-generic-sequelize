@@ -45,16 +45,16 @@ const { Test } = require('@nestjs/testing');
 async function verify() {
   assert.equal(typeof lib.BaseService, 'function');
   assert.equal(typeof lib.RestController, 'function');
-  assert.equal(typeof lib.RelationManager, 'function');
-  assert.deepEqual(lib.parseConditionString('price|>=|5'), { field: 'price', operator: '>=', value: '5' });
-  assert.throws(() => lib.parseConditionString('invalid'), /Invalid condition/);
+  for (const name of ['SequelizeAdapter', 'RelationService', 'RestExceptionFilter', 'useLaravelBodies']) assert.equal(typeof lib[name], 'function');
   const module = await Test.createTestingModule({ imports: [lib.GenericRestModule.forRoot({ config: { cache: { enabled: true } } })] }).compile();
   assert.equal(module.get(lib.REST_GENERIC_CONFIG).cache.ttl, 60);
   await module.close();
   assert.throws(() => require('${pkg.name}/dist/index.js'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
   for (const name of ['exceljs', 'pdfkit']) assert.throws(() => require.resolve(name), { code: 'MODULE_NOT_FOUND' });
-  await assert.rejects(lib.ExportService.toExcel([], []), /npm install exceljs/);
-  await assert.rejects(lib.ExportService.toPdf([], []), /npm install pdfkit/);
+  const exporter = new lib.DefaultExportRenderer();
+  const empty = { title: 'Worksheet', columns: [], rows: [] };
+  await assert.rejects(exporter.xlsx(empty), /exceljs/);
+  await assert.rejects(exporter.pdf(empty), /pdfkit/);
   console.log('CommonJS import, DI, errors, exports and absent optional dependencies: OK');
 }
 verify().catch(error => { console.error(error); process.exitCode = 1; });
@@ -62,31 +62,39 @@ verify().catch(error => { console.error(error); process.exitCode = 1; });
   writeFileSync(join(consumer, 'consumer.cjs'), common);
   writeFileSync(join(consumer, 'consumer.mjs'), `
 import assert from 'node:assert/strict';
-import { BaseService, RestController, GenericRestModule, parseConditionString } from '${pkg.name}';
+import { BaseService, RestController, GenericRestModule, RestExceptionFilter, mergeConfig } from '${pkg.name}';
 assert.equal(typeof BaseService, 'function');
 assert.equal(typeof RestController, 'function');
 assert.ok(GenericRestModule.forRoot().providers.length);
-assert.equal(parseConditionString('id|=|1').field, 'id');
+assert.equal(typeof RestExceptionFilter, 'function');
+assert.equal(mergeConfig({ cache: { ttl: 5 } }).cache.ttl, 5);
 console.log('Native ESM named imports: OK');
 `);
   const typeConsumer = `
-import { BaseModel, BaseService, RestController, GenericRestModule, mergeConfig, Scenario } from '${pkg.name}';
-import type { RestGenericConfigInput, FilterParams, WriteResult, RgcCacheStore, OneToManyConfig } from '${pkg.name}';
+import { BaseModel, BaseService, RestController, GenericRestModule, mergeConfig } from '${pkg.name}';
+import type { RestGenericConfigInput, ReadParams, RgcCacheStore, OneToManyConfigMap } from '${pkg.name}';
 const config: RestGenericConfigInput = { cache: { enabled: true }, filtering: { maxDepth: 4 } };
 GenericRestModule.forRoot({ config });
 mergeConfig(config);
-const query: FilterParams = { oper: { and: ['id|=|1'] }, pagination: { pageSize: 10 } };
+const query: ReadParams = { oper: { and: ['id|=|1'] }, pagination: { pageSize: 10 } };
 class Item extends BaseModel {}
-class Service extends BaseService<Item> {}
+class Service extends BaseService<Item> {
+  override async exportData(
+    params: Parameters<BaseService<Item>['exportData']>[0],
+  ): Promise<{ data: Record<string, unknown>[]; columns: string[] }> {
+    return super.exportData(params);
+  }
+}
 class Controller extends RestController<Item> {
   constructor(service: Service) { super(service); }
-  scenarioValue(@Scenario('default') value: string): string { return value; }
+  protected override readonly oneToManyConfig: OneToManyConfigMap = {
+    items: { relatedModel: Item, parentModel: Item, foreignKey: 'item_id', localKey: 'id', mutation: { dataKey: ['items'] } },
+  };
 }
 declare const service: Service;
-const result: Promise<WriteResult> = service.create({ name: 'test' });
+const result = service.create({ name: 'test' });
 const store: RgcCacheStore = { get: () => undefined, set: () => undefined };
-declare const relation: OneToManyConfig;
-void [query, Controller, result, store, relation];
+void [query, Controller, result, store];
 // @ts-expect-error unknown fields must not become public configuration
 GenericRestModule.forRoot({ config: { missing: true } });
 `;
@@ -108,16 +116,17 @@ GenericRestModule.forRoot({ config: { missing: true } });
   writeFileSync(join(consumer, 'optional.cjs'), `
 const assert = require('node:assert/strict');
 require('reflect-metadata');
-const { ExportService } = require('${pkg.name}');
+const { DefaultExportRenderer } = require('${pkg.name}');
 const ExcelJS = require('exceljs');
 async function verify() {
-  const file = await ExportService.toExcel([{ name: 'Alice', total: 42 }], ['name', 'total']);
+  const exporter = new DefaultExportRenderer();
+  const table = { title: 'Worksheet', columns: ['name', 'total'], rows: [{ name: 'Alice', total: 42 }] };
   const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(file.buffer);
+  await workbook.xlsx.load(await exporter.xlsx(table));
   assert.equal(workbook.worksheets[0].getCell('A2').value, 'Alice');
   assert.equal(workbook.worksheets[0].getCell('B2').value, 42);
-  const pdf = await ExportService.toPdf([{ name: 'Alice' }], ['name']);
-  assert.equal(pdf.buffer.subarray(0, 5).toString(), '%PDF-');
+  const pdf = await exporter.pdf(table);
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
   console.log('Installed optional peers: Excel round-trip and PDF export OK');
 }
 verify().catch(error => { console.error(error); process.exitCode = 1; });

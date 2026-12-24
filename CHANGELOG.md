@@ -18,6 +18,8 @@ Breaking. The migration steps are in the README.
 - Invalidate the cache after the commit, and not after a rollback.
 - `FIELDS_BY_ROLE` also covers lists and relation routes, before validation. `fieldWriteMode` can answer 403 instead
   (`strict`) or turn it off (`off`).
+- Limit the depth of loaded relations (`filtering.maxRelationDepth`, 5) and, if set, the rows of a list or export
+  (`filtering.maxPageSize`).
 - Export `RestExceptionFilter` and `useLaravelBodies`.
 - Require `exceljs` ^4.4.0. The previous peer, ^3.4.0, made generated projects fail to install.
 

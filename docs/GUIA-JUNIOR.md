@@ -245,6 +245,7 @@ relación tienes que pedirla además en `relations`.
 ?relations=["category:id,name"]      // cargar sólo esas columnas
 ?relations=["user.roles:id,name"]    // anidada + columnas
 ?relations=all                       // todas las de la lista blanca
+                                     // máximo 5 niveles (`filtering.maxRelationDepth`); más responde 400
 ```
 
 ### `orderby`, `select`, `pagination`

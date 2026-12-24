@@ -443,9 +443,18 @@ const cacheStore = {
 
 ## ⚙️ Configuration (`GenericRestModule.forRoot`)
 
+The `config` option, with its defaults:
+
 ```typescript
 {
-  filtering: { maxDepth: 5, maxConditions: 100, strictRelations: true, rejectInvalidJson: true },
+  filtering: {
+    maxDepth: 5,
+    maxConditions: 100,
+    maxRelationDepth: 5,                // levels of a path in `relations`; a deeper one answers 400
+    maxPageSize: null,                  // most rows of a list or export, paginated or not; more answers 400
+    strictRelations: true,
+    rejectInvalidJson: true,
+  },
   aggregations: { maxMetrics: 10 },
   hierarchy: { maxNodes: 10_000 },
   cache: {

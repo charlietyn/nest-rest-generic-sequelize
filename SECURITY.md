@@ -27,6 +27,7 @@ GitHub CI does not publish. Protect `main` and review dependency lockfile change
   never be read in `HIDDEN`.
 - Bodies are generic records. Validation runs only with a `RequestValidator` or in overridden handlers; refuse the
   scenarios it has no rules for.
+- Set `filtering.maxPageSize` on public APIs: without it an unpaginated list or export answers every row.
 - Relation routes never leave the parent of the URL. Two connections are two transactions: there is no distributed one.
 - Install `RestExceptionFilter`. It keeps tables, constraints, values and SQL in the log; without it Nest answers its
   own 500.

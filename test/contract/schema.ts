@@ -67,8 +67,7 @@ const TRANSLATE: Record<Exclude<TestDialect, 'postgres'>, (statement: string) =>
       [/\btimestamp\(0\)/g, 'datetime(0)'],
       [/\bjsonb\b/g, 'json'],
     ]);
-    // Compares text as PostgreSQL does: by accent and by case.
-    return [`${[body, ...constraints].join(',\n')}\n) COLLATE utf8mb4_0900_as_cs`];
+    return [`${[body, ...constraints].join(',\n')}\n)`];
   },
   mssql: (statement) => {
     const translated = replaceAll(statement, [

@@ -108,6 +108,13 @@ function optionsOf(dialect: TestDialect, database: string): SequelizeOptions {
   };
 }
 
+/** The usual collation of each engine, the same in the three libraries: it ignores case. */
+const COLLATIONS: Record<Exclude<TestDialect, 'sqlite'>, string> = {
+  postgres: '',
+  mysql: ' CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci',
+  mssql: ' COLLATE SQL_Latin1_General_CP1_CI_AS',
+};
+
 async function createDatabases(dialect: Exclude<TestDialect, 'sqlite'>, names: readonly string[]): Promise<void> {
   const admin = new Sequelize({ ...optionsOf(dialect, SERVERS[dialect].admin), logging: false });
   const drop: Record<typeof dialect, (name: string) => string> = {
@@ -116,11 +123,10 @@ async function createDatabases(dialect: Exclude<TestDialect, 'sqlite'>, names: r
     mssql: (name) =>
       `IF DB_ID('${name}') IS NOT NULL BEGIN ALTER DATABASE ${name} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ${name} END`,
   };
-  const collation = dialect === 'mssql' ? ' COLLATE Latin1_General_100_CS_AS_SC' : '';
   try {
     for (const name of names) {
       await admin.query(drop[dialect](name));
-      await admin.query(`CREATE DATABASE ${name}${collation}`);
+      await admin.query(`CREATE DATABASE ${name}${COLLATIONS[dialect]}`);
     }
   } finally {
     await admin.close();

@@ -17,7 +17,7 @@ export abstract class BaseModel extends Model {
   static readonly CACHE_INVALIDATES: readonly ModelRef[] = [];
   /** Column that identifies the record on update instead of the primary key. */
   static readonly FIELD_KEY_UPDATE: string | null = null;
-  /** Role → columns only that role may write. Enforced where `fieldWriteMode` is set. */
+  /** Role → columns only that role may write. Others have them dropped, unless `fieldWriteMode` says otherwise. */
   static readonly FIELDS_BY_ROLE: Readonly<Record<string, readonly string[]>> = {};
   /** Columns never returned, filtered, sorted or aggregated by. */
   static readonly HIDDEN: readonly string[] = [];

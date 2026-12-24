@@ -8,7 +8,7 @@ import {
   RgcCacheService,
 } from '../src/index.js';
 import type { GenericRestModuleOptions, RestGenericConfig, RgcCacheStore } from '../src/index.js';
-import { Category, openShop, Product } from './support/shop.js';
+import { openShop, Product } from './support/shop.js';
 
 @Controller('scenario')
 class ScenarioController {
@@ -129,11 +129,26 @@ describe('exports and field rules', () => {
     await shop.close();
   }, 30_000);
 
-  it('drops a field only an administrator may write', async () => {
+  // Product declares FIELDS_BY_ROLE = { admin: ['status'] } and nothing sets a mode.
+  it('protects by default the fields a model declares', async () => {
     const shop = await openShop();
     await shop.request('PUT', '/products/1', { name: 'Renamed', status: 'inactive' });
-    expect(await Product.findByPk(1)).toMatchObject({ name: 'Renamed', status: 'active' });
-    expect(await Category.count()).toBe(2);
+    await shop.request('POST', '/products/bulk-update', { product: [{ id: 2, name: 'Listed', status: 'inactive' }] });
+    await shop.request('PUT', '/categories/2/products/3', { name: 'Related', status: 'inactive' });
+    await shop.request('POST', '/products', { name: 'Created', price: 1, status: 'inactive' });
+    const saved = await Product.findAll({ order: ['id'] });
+    expect(saved.map(({ name }) => name)).toEqual(['Renamed', 'Listed', 'Related', 'Created']);
+    expect(saved.map(({ status }) => status)).toEqual(['active', 'active', 'active', 'active']);
+    await shop.close();
+  });
+
+  it.each([
+    ['strict', 403, 'active'],
+    ['off', 200, 'inactive'],
+  ] as const)('follows an explicit mode: %s', async (fieldWriteMode, status, stored) => {
+    const shop = await openShop({ fieldWriteMode });
+    expect((await shop.request('PUT', '/products/1', { status: 'inactive' })).status).toBe(status);
+    expect((await Product.findByPk(1))?.status).toBe(stored);
     await shop.close();
   });
 });

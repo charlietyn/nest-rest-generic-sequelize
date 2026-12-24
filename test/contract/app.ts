@@ -261,7 +261,8 @@ export async function createCatalogApp(database: TestDatabase, options: RestRunt
   const connections = { default: database.main, aux: database.aux };
   // Rules are resolved per request, so they can read through a runtime of their own.
   const validator = new CatalogValidator(createRestRuntime({ connections }).adapter, catalogRules);
-  const settings: RestRuntimeOptions = { validator, userModel: Users, ...options, connections };
+  // The recorded Laravel routes carry no `role.filter` middleware, except the two that set their own mode.
+  const settings: RestRuntimeOptions = { validator, userModel: Users, fieldWriteMode: 'off', ...options, connections };
   const logs: string[] = [];
   const record = (...values: unknown[]): void => void logs.push(values.map(String).join(' '));
   const logger: LoggerService = { log: () => undefined, warn: record, error: record };

@@ -6,7 +6,7 @@ import type { RestGenericConfig } from '../config/rest-generic.config';
 import { RgcCacheService } from '../runtime/rgc-cache.service';
 import { Product } from './product.model';
 
-/** Inject the model and forward it. The last argument tunes caching and role rules for this resource. */
+/** Inject the model and forward it. A fourth argument tunes caching and role rules for this resource. */
 @Injectable()
 export class ProductService extends BaseService<Product> {
   constructor(
@@ -14,6 +14,6 @@ export class ProductService extends BaseService<Product> {
     @Optional() @Inject(REST_GENERIC_CONFIG) config?: RestGenericConfig,
     @Optional() cache?: RgcCacheService,
   ) {
-    super(model, config ?? DEFAULT_CONFIG, cache, { fieldWriteMode: 'silent' });
+    super(model, config ?? DEFAULT_CONFIG, cache);
   }
 }

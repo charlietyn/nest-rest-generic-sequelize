@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.0.0-rc.1 - 2026-12-24
 
 Breaking. The migration steps are in the README.
 
@@ -16,7 +16,8 @@ Breaking. The migration steps are in the README.
 - Add relations between connections, aggregates, restore, force delete, composite keys, hidden columns and cursor
   pagination over any order.
 - Invalidate the cache after the commit, and not after a rollback.
-- `FIELDS_BY_ROLE` acts only where `fieldWriteMode` is set.
+- `FIELDS_BY_ROLE` also covers lists and relation routes, before validation. `fieldWriteMode` can answer 403 instead
+  (`strict`) or turn it off (`off`).
 - Export `RestExceptionFilter` and `useLaravelBodies`.
 - Require `exceljs` ^4.4.0. The previous peer, ^3.4.0, made generated projects fail to install.
 

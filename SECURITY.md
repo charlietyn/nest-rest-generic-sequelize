@@ -23,7 +23,7 @@ GitHub CI does not publish. Protect `main` and review dependency lockfile change
 
 - Configure authentication and tenant authorization in the consuming application.
   `RolesGuard` reads `request.user`; it does not authenticate users.
-- `FIELDS_BY_ROLE` acts only where `fieldWriteMode` is set, and restricts writes, not reads. List columns that must
+- `FIELDS_BY_ROLE` restricts writes, not reads, unless `fieldWriteMode` is `off`. List columns that must
   never be read in `HIDDEN`.
 - Bodies are generic records. Validation runs only with a `RequestValidator` or in overridden handlers; refuse the
   scenarios it has no rules for.

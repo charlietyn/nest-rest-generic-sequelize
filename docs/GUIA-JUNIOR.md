@@ -174,7 +174,7 @@ sobrescribir métodos:
 | `HIERARCHY_FIELD_ID` | Columna padre para árboles (p. ej. `'parent_id'`) | `?hierarchy=true` no hace nada |
 | `CACHE_INVALIDATES` | Otros modelos cuya caché se invalida al escribir en éste | Sólo se invalida este modelo |
 | `FIELD_KEY_UPDATE` | Columna usada por `PUT /:id` en vez de la PK (p. ej. `'uuid'`) | Se usa la clave primaria |
-| `FIELDS_BY_ROLE` | Qué roles pueden **escribir** qué campos (necesita `fieldWriteMode`) | Todos los campos son escribibles |
+| `FIELDS_BY_ROLE` | Qué roles pueden **escribir** qué campos | Todos los campos son escribibles |
 | `HIDDEN` | Columnas que nunca se devuelven ni sirven para filtrar u ordenar | Todas las columnas son visibles |
 | `AGGREGATES` | Qué agregados puede pedir un cliente (`{ price: ['sum', 'avg'] }`) | Ninguno |
 
@@ -410,7 +410,7 @@ GenericRestModule.forRoot({
 |---|---|---|
 | `RELATIONS` + `strictRelations` | Que nadie cargue/filtre una relación no prevista | `static RELATIONS` en el modelo |
 | `RolesGuard` + `@Roles()` | Quién puede llamar al endpoint | Decoradores en el controlador |
-| `FIELDS_BY_ROLE` | Qué campos puede **escribir** cada rol | `static FIELDS_BY_ROLE` en el modelo **y** `fieldWriteMode` |
+| `FIELDS_BY_ROLE` | Qué campos puede **escribir** cada rol | `static FIELDS_BY_ROLE` en el modelo |
 | `HIDDEN` | Qué columnas no salen nunca | `static HIDDEN` en el modelo |
 
 ```typescript
@@ -423,8 +423,8 @@ Los roles se leen de `request.user` y se aceptan varias formas: `roles: string[]
 `roles: [{name}]` o `role: 'x'`. Un usuario con `is_superuser`
 salta todas las comprobaciones.
 
-> **Ojo con `FIELDS_BY_ROLE`:** no hace nada si no activas `fieldWriteMode` en el módulo o en el
-> servicio: `'silent'` quita el campo sin avisar y `'strict'` rechaza la petición. Restringe la
+> **Ojo con `FIELDS_BY_ROLE`:** quita el campo sin avisar. Con `fieldWriteMode`, en el módulo
+> o en el servicio, puedes responder 403 (`'strict'`) o desactivarlo (`'off'`). Restringe la
 > **escritura**; para la lectura usa `HIDDEN`.
 
 ---

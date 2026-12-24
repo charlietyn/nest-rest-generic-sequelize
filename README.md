@@ -97,7 +97,7 @@ PostgreSQL is the reference. The suite also runs on MySQL 8, SQL Server 2022 and
 | `error.code` of a database error | MySQL's | SQL Server's | SQLite's |
 | `regexp` | yes | 400 | 400 |
 | `ilikeu` (ignores accents) | yes | yes | 400 |
-| `like` | collation of the column | collation of the column | ignores ASCII case |
+| `like` | as the column's collation, which usually ignores case | as the column's collation, which usually ignores case | ignores ASCII case |
 | Decimals | exact | exact | stored as floating point |
 
 - Dates are written and read in UTC: an instance with another `timezone` is refused. As in Laravel, the offset of
@@ -507,16 +507,15 @@ export class ProductController extends RestController<Product> {
 }
 ```
 
-**Field-level write restriction** — declare on the model which roles may write a field, and turn the rule on with
-`fieldWriteMode`, for the application (module options) or for a service:
+**Field-level write restriction** — declare on the model which roles may write a field. From anyone else it is dropped
+before validation, in lists and relation routes too:
 
 ```typescript
 static override readonly FIELDS_BY_ROLE = { admin: ['status', 'is_featured'], editor: ['status'] };
-
-super(model, config, cache, { fieldWriteMode: 'silent' }); // 'strict' refuses the request instead
 ```
 
-Without `fieldWriteMode` the declaration has no effect. Roles are read from `request.user` as `roles: string[]`,
+`fieldWriteMode`, in the module options or in the fourth argument of a service, changes that: `'strict'` answers 403 and
+`'off'` disables the rule. Services called without a request are not restricted. Roles are read from `request.user` as `roles: string[]`,
 `roles: [{name}]` or `role`.
 
 ## 🧱 Architecture
@@ -610,7 +609,8 @@ The HTTP contract now follows the Laravel package exactly, and the engine is sha
    `updateMany` and `destroyMany`; `list_all`, `get_one`, `update_multiple` and `destroybyid` remain as aliases, but
    overriding them no longer changes the routes.
 5. **Names** in requests and answers are column names. An `underscored` model answers `created_at`.
-6. **`FIELDS_BY_ROLE`** needs `fieldWriteMode`. **Without it, fields that 1.0 protected can be written.**
+6. **`FIELDS_BY_ROLE`** still drops the fields, now before validation: a required field the caller may not write answers
+   406. It covers relation routes as well.
 7. **Hidden columns**: list them in `HIDDEN`. Default scopes no longer filter rows.
 8. **Aggregates** need `AGGREGATES`.
 9. **Cache**: `CacheManagerStore` is `CacheManagerCacheStore`, `InMemoryCacheStore` is `MemoryCacheStore`, and

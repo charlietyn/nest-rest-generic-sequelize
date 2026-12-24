@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0-rc.2 - 2026-12-24
+
+- Answer 404, not 405, to a route that does not exist when the application mounts a middleware on every path (`*`)
+  with a method. Paths that exist with other verbs still answer 405.
+
 ## 2.0.0-rc.1 - 2026-12-24
 
 Breaking. The migration steps are in the README.

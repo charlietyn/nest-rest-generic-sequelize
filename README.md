@@ -105,7 +105,7 @@ PostgreSQL is the reference. The suite also runs on MySQL 8, SQL Server 2022 and
 - `bigint` values beyond 2^53 are answered as text, decimals always are.
 - `mysql2` 3.27 and later refuse `caching_sha2_password` logins without TLS. Use TLS; `allowPublicKeyRetrieval`
   in `dialectOptions` is only for a server on the same machine.
-- PostgreSQL text cannot hold a NUL character: Sequelize stores the two characters `\0` in its place.
+- PostgreSQL text cannot hold a NUL character: a request that writes one answers 422.
 
 ## 🚀 Quick start (3-file pattern)
 

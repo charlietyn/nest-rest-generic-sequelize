@@ -1,6 +1,6 @@
 import type { ModelRef } from '../../src/index.js';
 import type { ModelRules } from './laravel-rules.js';
-import { AuditNotes, Categories, Products, Reviews, Skills, Tags, Users } from './models.js';
+import { AuditNotes, Categories, ProductPrices, Products, Reviews, Skills, Tags, Users } from './models.js';
 
 // Rules of the contract's domain, as the generated Laravel application declares them.
 
@@ -172,6 +172,16 @@ export const catalogRules = new Map<ModelRef, ModelRules>([
         email: [laravel.required, laravel.max(120), laravel.unique(Users, 'email')],
         password: [laravel.required, laravel.max(255)],
         is_active: [laravel.boolean],
+      }),
+    },
+  ],
+  [
+    ProductPrices,
+    {
+      create: ({ laravel }) => ({
+        product_id: [laravel.required, laravel.exists(Products)],
+        currency: [laravel.required, laravel.max(3)],
+        amount: [laravel.required],
       }),
     },
   ],

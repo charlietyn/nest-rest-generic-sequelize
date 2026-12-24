@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { BeforeCreate, Column, DataType, DefaultScope, Table } from 'sequelize-typescript';
 import { BaseModel, BaseService, createRestRuntime, RgcCacheService, ValidationFailedException } from '../../src/index.js';
-import type { ReadParams, Row } from '../../src/index.js';
+import type { ReadParams, RestRuntime, Row } from '../../src/index.js';
 import { openConnections, testDialect } from './database.js';
 
 // Values as JSON answers them, whatever the driver returns for each type.
@@ -45,24 +45,32 @@ class Scoped extends BaseModel {
   @Column({ type: DataType.DATE, field: 'removed_at' }) declare removedAt: Date | null;
 }
 
+@Table({ tableName: 'lists', timestamps: false })
+class List extends BaseModel {
+  @Column(id) declare id: number;
+  @Column(DataType.ARRAY(DataType.TEXT)) declare words: string[] | null;
+}
+
+class ListService extends BaseService<List> {}
 class SampleService extends BaseService<Sample> {}
 class ScopedService extends BaseService<Scoped> {}
 
 let database: Awaited<ReturnType<typeof open>>;
+let runtime: RestRuntime;
 let samples: SampleService;
 let scoped: ScopedService;
-const open = () => openConnections({ main: [Sample, Scoped] }, 'types');
+const open = () => openConnections({ main: dialect === 'postgres' ? [Sample, Scoped, List] : [Sample, Scoped] }, 'types');
 
 beforeAll(async () => {
   database = await open();
-  const runtime = createRestRuntime({ connections: { default: database.connections.main } });
+  runtime = createRestRuntime({ connections: { default: database.connections.main } });
   samples = new SampleService(Sample, runtime.config, new RgcCacheService(runtime));
   scoped = new ScopedService(Scoped, runtime.config, new RgcCacheService(runtime));
 }, 60_000);
 beforeEach(async () => {
   const { main } = database.connections;
   if (dialect !== 'mssql') {
-    await main.sync({ force: true });
+    await Promise.all([Sample.sync({ force: true }), Scoped.sync({ force: true })]);
     return;
   }
   // Sequelize cannot create a JSON column in SQL Server, where JSON is kept as text.
@@ -176,6 +184,21 @@ describe(`values on ${dialect}`, () => {
   it('takes the wall clock of a date with an offset, as Laravel', async () => {
     const { model } = (await samples.create({ seen_at: '2024-06-01T12:00:00+02:00' })) as { model: Row };
     expect(model['seen_at']).toBe('2024-06-01T12:00:00.000000Z');
+  });
+});
+
+(dialect === 'postgres' ? describe : describe.skip)('PostgreSQL arrays', () => {
+  it('stores, answers and filters a list', async () => {
+    const { main } = database.connections;
+    await main.query('DROP TABLE IF EXISTS lists; CREATE TABLE lists (id serial PRIMARY KEY, words text[])');
+    const lists = new ListService(List, runtime.config, new RgcCacheService(runtime));
+    await lists.create([{ words: ['a', 'b, "c"'] }, { words: [] }, { words: null }]);
+    expect(await rows(lists, { orderby: [{ id: 'asc' }] })).toEqual([
+      { id: 1, words: ['a', 'b, "c"'] },
+      { id: 2, words: [] },
+      { id: 3, words: null },
+    ]);
+    expect(await ids(lists, 'words->0|=|a')).toEqual([1]);
   });
 });
 

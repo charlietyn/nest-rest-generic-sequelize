@@ -1,4 +1,4 @@
-import { columnValue, InvalidColumnValueError } from '../core/column-values.js';
+import { columnValue } from '../core/column-values.js';
 import { badRequest } from '../core/errors.js';
 import type { ColumnType } from '../core/metadata.js';
 import type { Dialect } from '../core/ports.js';
@@ -13,7 +13,7 @@ export type Bind = (value: unknown) => string;
  */
 export interface DialectSql {
   /** Expression whose driver value keeps every digit: dates, decimals and JSON travel as text. */
-  read(sql: string, column: Pick<MappedColumn, 'type' | 'float'>): string;
+  read(sql: string, column: Pick<MappedColumn, 'type' | 'float' | 'array'>): string;
   /** Text form of a column, to match patterns on it. */
   text(sql: string, type: ColumnType): string;
   /** Text of a value inside a JSON column; NULL when it is missing or a JSON null. */
@@ -58,10 +58,10 @@ const listOf = (sql: string, values: readonly unknown[], placeholder: (value: un
   `${sql} IN (${values.map(placeholder).join(', ')})`;
 
 const postgres: DialectSql = {
-  read: (sql, { type, float }) =>
-    ['date', 'datetime', 'json'].includes(type) || (type === 'decimal' && !float) ? `${sql}::text` : sql,
+  read: (sql, { type, float, array }) =>
+    !array && (['date', 'datetime', 'json'].includes(type) || (type === 'decimal' && !float)) ? `${sql}::text` : sql,
   text: (sql) => `${sql}::text`,
-  json: (sql, path, bind) => `(${sql}::jsonb #>> ${bind([...path])}::text[])`,
+  json: (sql, path, bind) => `(to_jsonb(${sql}) #>> ${bind([...path])}::text[])`,
   datePart: (sql) => `${sql}::date`,
   like: (sql, value, bind) => `${sql} LIKE ${bind(closed(value))}`,
   ilike: (sql, value, bind) => `${sql} ILIKE ${bind(closed(value))}`,
@@ -73,18 +73,24 @@ const postgres: DialectSql = {
   placeholder: (value, bind) => bind(value),
 };
 
+/** As PostgreSQL's own error for this character in a text. Sequelize hides that by writing another text in its place. */
+class NulCharacterError extends Error {
+  readonly severity = 'ERROR';
+  readonly code = '22021';
+
+  constructor(column: string) {
+    super(`Invalid NUL character for column '${column}'`);
+  }
+}
+
 /**
  * The value as its column takes it, or a 422. MySQL and SQLite would read `1abc` as 1 and answer, or
  * delete, record 1; PostgreSQL refuses such a value by itself.
  */
 export function accepted(value: unknown, { column, type }: Pick<MappedColumn, 'column' | 'type'>, dialect: Dialect): unknown {
-  if (dialect === 'postgres') return value;
-  // SQLite would keep, or compare, any text as a date.
-  const dated = (type === 'date' || type === 'datetime') && typeof value === 'string';
-  if (dialect === 'sqlite' && dated && !/^\d{4}-\d{1,2}-\d{1,2}([T ]|$)/.test(value)) {
-    throw new InvalidColumnValueError(column, dialect);
-  }
-  return columnValue(value, { name: column, type }, dialect);
+  if (dialect !== 'postgres') return columnValue(value, { name: column, type }, dialect);
+  if (typeof value === 'string' && value.includes('\0')) throw new NulCharacterError(column);
+  return value;
 }
 
 /** Spells out what the engines other than PostgreSQL do not parse. */

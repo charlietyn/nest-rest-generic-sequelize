@@ -19,6 +19,8 @@ export interface MappedColumn {
   readonly float: boolean;
   /** Decimal digits of a DECIMAL column, when declared. */
   readonly scale?: number;
+  /** PostgreSQL array: a list, as in a JSON column, but the driver reads and writes it by itself. */
+  readonly array?: boolean;
 }
 
 export interface MappedModel {
@@ -234,6 +236,7 @@ function mapColumns(model: SequelizeModel): Map<string, MappedColumn> {
       type: columnType(type),
       float: type instanceof DataTypes.FLOAT || type instanceof DataTypes.DOUBLE || type instanceof DataTypes.REAL,
       ...(scale === undefined ? {} : { scale }),
+      ...(type instanceof DataTypes.ARRAY ? { array: true } : {}),
     });
   }
   return columns;
@@ -245,7 +248,7 @@ const TYPES: readonly [ColumnType, readonly unknown[]][] = [
   ['integer', [DataTypes.INTEGER, DataTypes.BIGINT, DataTypes.SMALLINT, DataTypes.MEDIUMINT, DataTypes.TINYINT]],
   ['date', [DataTypes.DATEONLY]],
   ['datetime', [DataTypes.DATE]],
-  ['json', [DataTypes.JSON, DataTypes.JSONB]],
+  ['json', [DataTypes.JSON, DataTypes.JSONB, DataTypes.ARRAY]],
   ['uuid', [DataTypes.UUID, DataTypes.UUIDV1, DataTypes.UUIDV4]],
   ['binary', [DataTypes.BLOB]],
   ['string', [DataTypes.STRING, DataTypes.TEXT, DataTypes.CHAR, DataTypes.CITEXT, DataTypes.ENUM]],

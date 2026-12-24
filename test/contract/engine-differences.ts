@@ -19,14 +19,13 @@ const AVERAGE_SCALE = because('AVG returns another number of decimals', [
   'relation.aggregate.global',
 ]);
 const NO_REGEXP = because('The engine has no regular expressions: 400', ['filter.oper.regexp', 'filter.oper.not-regexp']);
-const VENDOR_CODES = because('`error.code` is the code of the engine: same status, type and text', [
-]);
 
 /** Recorded cases each engine answers in another way, and why. The record is PostgreSQL's. */
 export const ENGINE_DIFFERENCES: Readonly<Record<TestDialect, Differences>> = {
-  postgres: because('PostgreSQL text cannot hold a NUL: Sequelize writes the two characters \\0', ['error.malformed.nul-byte']),
-  mysql: { ...NULLS_FIRST, ...AVERAGE_SCALE, ...VENDOR_CODES },
-  mssql: { ...NULLS_FIRST, ...AVERAGE_SCALE, ...VENDOR_CODES, ...NO_REGEXP },
+  // Decision D22.
+  postgres: because('PostgreSQL text cannot hold a NUL character: 422. Laravel stores a cut text and answers the whole one', ['error.malformed.nul-byte']),
+  mysql: { ...NULLS_FIRST, ...AVERAGE_SCALE },
+  mssql: { ...NULLS_FIRST, ...AVERAGE_SCALE, ...NO_REGEXP },
   sqlite: {
     ...NULLS_FIRST,
     ...AVERAGE_SCALE,

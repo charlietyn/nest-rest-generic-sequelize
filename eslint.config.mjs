@@ -25,4 +25,9 @@ export default tseslint.config(
       '@typescript-eslint/restrict-template-expressions': ['error', { allowNumber: true }],
     },
   },
+  {
+    files: ['test/**/*.ts'],
+    // Nest 11 types its options as classes and Nest 12 as interfaces: a literal is right for both.
+    rules: { '@typescript-eslint/no-unsafe-class-instance-assignment': 'off' },
+  },
 );

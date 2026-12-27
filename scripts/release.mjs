@@ -11,8 +11,8 @@ export function parseArgs(args, env = {}) {
   let dryRun = false;
   for (const arg of args) {
     if (arg === '--dry-run' && !dryRun) dryRun = true;
-    else if (['patch', 'minor', 'major'].includes(arg) && !selected) { bump = arg; selected = true; }
-    else throw new Error(`Invalid argument: ${arg}. Usage: npm run release -- [patch|minor|major] [--dry-run]`);
+    else if (['current', 'patch', 'minor', 'major'].includes(arg) && !selected) { bump = arg; selected = true; }
+    else throw new Error(`Invalid argument: ${arg}. Usage: npm run release -- [current|patch|minor|major] [--dry-run]`);
   }
   // Some npm/PowerShell combinations consume --dry-run as an npm flag
   // instead of forwarding it. It must never silently become a real release.
@@ -21,7 +21,8 @@ export function parseArgs(args, env = {}) {
 
 export function nextVersion(version, bump) {
   if (!semver.valid(version) || semver.prerelease(version)) throw new Error('Release requires a stable SemVer version in package.json.');
-  return semver.inc(version, bump);
+  // `current` publishes the version package.json already has.
+  return bump === 'current' ? version : semver.inc(version, bump);
 }
 
 // The runner can be replaced in tests; the CLI always uses the real process runner.
@@ -99,11 +100,11 @@ export function release(args = process.argv.slice(2), { root = rootDir, runner =
   let published = false;
   let publishAttempted = false;
   try {
-    exec('npm', ['version', target, '--no-git-tag-version', '--ignore-scripts']);
+    if (target !== pkg.version) exec('npm', ['version', target, '--no-git-tag-version', '--ignore-scripts']);
     const pack = parsePackOutput(exec('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', temp], { capture: true }).stdout);
     inspectPackage(pack, root);
     exec('git', ['add', '--', 'package.json', 'package-lock.json']);
-    exec('git', ['commit', '-m', `chore(release): ${tag}`]);
+    exec('git', ['commit', '--allow-empty', '-m', `chore(release): ${tag}`]);
     committed = true;
     exec('git', ['tag', '-a', tag, '-m', `Release ${pkg.name}@${target}`]);
     publishAttempted = true;

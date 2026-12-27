@@ -640,6 +640,7 @@ The HTTP contract now follows the Laravel package exactly, and the engine is sha
 npm run build        # clean dist + TypeScript declarations
 npm pack             # builds and creates a local .tgz
 npm run release -- --dry-run
+npm run release -- current      # the version package.json already has
 npm run release                 # patch by default
 npm run release -- patch
 npm run release -- minor

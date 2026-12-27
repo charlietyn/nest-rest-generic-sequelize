@@ -75,6 +75,19 @@ for (const [bump, expected] of [['patch', '1.2.4'], ['minor', '1.3.0'], ['major'
   });
 }
 
+test('current publishes the version of package.json without changing it', t => {
+  const previousCI = process.env.CI;
+  delete process.env.CI;
+  t.after(() => { if (previousCI !== undefined) process.env.CI = previousCI; });
+  const f = fixture(t, { versions: ['1.2.2'] });
+  assert.equal(f.run(['current']).version, '1.2.3');
+  assert.equal(readFileSync(join(f.root, 'package.json'), 'utf8'), f.original);
+  assert.ok(!f.calls.some(c => c[1] === 'version'));
+  assert.ok(f.calls.some(c => c[1] === 'commit' && c.includes('--allow-empty')));
+  assert.deepEqual(f.calls.at(-1), ['git', 'push', '--atomic', 'origin', 'HEAD:refs/heads/main', 'refs/tags/v1.2.3']);
+  assert.throws(() => fixture(t).run(['current']), /already exists/);
+});
+
 test('rejects prereleases and invalid versions', () => {
   for (const value of ['bad', '1.0.0-beta.1']) assert.throws(() => nextVersion(value, 'patch'), /stable SemVer/);
 });

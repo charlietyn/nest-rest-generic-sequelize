@@ -47,6 +47,7 @@ contract is `scripts/release.mjs`. Before starting:
 
 ```sh
 npm run release -- --dry-run
+npm run release -- current      # the version package.json already has
 npm run release                 # default: patch
 npm run release -- patch
 npm run release -- minor

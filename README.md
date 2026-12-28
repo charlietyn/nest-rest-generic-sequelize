@@ -529,11 +529,41 @@ static override readonly FIELDS_BY_ROLE = { admin: ['status', 'is_featured'], ed
 
 ## 🧱 Architecture
 
+```mermaid
+flowchart LR
+    C["HTTP client"] --> RC["Your controller<br/>extends RestController"]
+    RC --> CORE
+    subgraph CORE["src/core · the contract"]
+        RS["ResourceService<br/>RelationService"]
+    end
+    CORE -- "plans" --> AD["SequelizeAdapter<br/>src/adapter"]
+    AD --> ORM["Sequelize"] --> DB[("PostgreSQL<br/>MySQL<br/>SQL Server")]
+    DB -. "rows" .-> CORE
+
+    classDef own fill:#d1fae5,stroke:#059669,color:#064e3b
+    classDef lib fill:#e0e7ff,stroke:#4f46e5,color:#1e1b4b
+    class RC own
+    class RS,AD lib
 ```
-HTTP ─▶ RestController ─▶ ResourceService / RelationService      src/core: the contract, shared with TypeORM and MikroORM
-                                   │  plans
-                                   ▼
-        SequelizeAdapter ─▶ metadata · reads · writes · pivots · transactions      src/adapter
+
+A write and its relations share one transaction, and the cache is invalidated after the commit:
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant K as Core
+    participant A as Adapter
+    participant D as Database
+    C->>K: POST /products
+    K->>K: validates, drops columns not allowed
+    K->>A: plan of the write
+    A->>D: BEGIN
+    A->>D: INSERT
+    A->>D: links of the relations
+    A->>D: COMMIT
+    A-->>K: stored row
+    K->>K: invalidates the cache
+    K-->>C: 200 · JSON
 ```
 
 The core decides what to read or write; the adapter turns each plan into one statement. Names come from the
